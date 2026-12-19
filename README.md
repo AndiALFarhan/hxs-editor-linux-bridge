@@ -6,6 +6,8 @@ One small installer. Run it once after installing the Helix Stadium app, and it 
 
 **Free for personal use.** © 2026 ANDiALF. All rights reserved. See [LICENSE](LICENSE).
 
+Versions before 3.1.1 are discontinued: they are no longer offered, supported or updated. Please use the latest release.
+
 > Independent project. Not made by, endorsed by or affiliated with Line 6 or Yamaha Guitar Group. "Line 6", "Helix" and "Helix Stadium" are their trademarks.
 
 ## Who is this for?
@@ -65,7 +67,7 @@ Remove everything again:
 bash hxs-editor-linux-bridge.sh --uninstall
 ```
 
-**Coming from version 3.1.0 or older?** Run the new installer once yourself; after that it updates itself again.
+**Coming from version 3.1.0 or older?** Those versions are discontinued. Run the new installer once yourself; after that it updates itself again.
 
 ## Updating the Helix app or firmware
 
