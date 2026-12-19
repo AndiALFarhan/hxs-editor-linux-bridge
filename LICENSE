@@ -1,0 +1,66 @@
+HXS Editor Linux Bridge - License Agreement
+Copyright (c) 2026 ANDiALF. All rights reserved.
+
+This applies to HXS Editor Linux Bridge version 3.1.1 and later ("the
+Software"): the installer and everything it contains or installs, except the
+third-party parts named in section 5.
+
+1. Free for personal use
+   You may download the Software from its official release page and install
+   and use it, free of charge, on computers you own or control, for your own
+   personal, non-commercial use.
+
+2. What you may not do (without written permission from ANDiALF)
+   a. Copy, share, upload, mirror or otherwise distribute the Software or any
+      part of it, in original or changed form. Share a link to the official
+      release page instead.
+   b. Sell, rent, lend or sublicense the Software, include it in another
+      product, package or service, or use it commercially.
+   c. Modify, translate or create derivative works of the Software.
+   d. Reverse engineer, decompile, disassemble or unpack the Software, except
+      to the extent that applicable law expressly permits it in spite of
+      this restriction.
+   e. Remove or change any copyright, license or ownership notice.
+
+3. Ownership
+   The Software is licensed, not sold. ANDiALF keeps all rights, title and
+   interest in it, including all copyrights. Any right not expressly granted
+   here is reserved.
+
+4. Changes to these terms
+   ANDiALF may offer future versions under different terms, including paid
+   terms. Each version is governed by the license that comes with it.
+
+5. Third-party parts
+   - gdiplus.dll is a modified build of Wine's GDI+, licensed under the GNU
+     Lesser General Public License 2.1 or later, not under this agreement.
+     Its complete source (Wine's code plus the changes) is published at the
+     official project page; see THIRD-PARTY-NOTICES.md.
+   - The bridge program contains the Python runtime and its libraries, under
+     their own licenses (see THIRD-PARTY-NOTICES.md).
+   - Microsoft WebView2, if you choose to install it, is downloaded directly
+     from Microsoft and is covered by Microsoft's own terms.
+
+6. Not affiliated
+   The Software is unofficial. It is not made by, endorsed by or affiliated
+   with Line 6 or Yamaha Guitar Group. "Line 6", "Helix" and "Helix Stadium"
+   are their trademarks.
+
+7. No warranty
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. TO THE EXTENT
+   PERMITTED BY LAW, IN NO EVENT SHALL ANDiALF BE LIABLE FOR ANY CLAIM,
+   DAMAGES OR OTHER LIABILITY ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+   SOFTWARE OR ITS USE, INCLUDING DAMAGE TO DEVICES OR DATA.
+
+8. Ending
+   This license ends automatically if you break its terms. You must then
+   remove the Software (bash hxs-editor-linux-bridge.sh --uninstall).
+
+9. Law
+   This agreement is governed by the laws of the Netherlands.
+
+Versions 3.1.0 and earlier were released under the MIT License. Copies of
+those versions keep their original license; this agreement applies to
+everything released after them.

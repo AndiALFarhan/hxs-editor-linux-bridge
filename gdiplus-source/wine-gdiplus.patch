@@ -1,0 +1,352 @@
+diff --git a/dlls/gdiplus/font.c b/dlls/gdiplus/font.c
+index 5daa910..1307e5f 100644
+--- a/dlls/gdiplus/font.c
++++ b/dlls/gdiplus/font.c
+@@ -718,6 +718,20 @@ GpStatus WINGDIPAPI GdipCreateFontFamilyFromName(GDIPCONST WCHAR *name,
+         if (status != Ok) return status;
+     }
+ 
++    /* A family of the collection by its own name first. The lookup below
++     * turns a name into the font's full name (for substitutes such as
++     * "MS Shell Dlg"), and "Inter Display" became "Inter Display Regular",
++     * which isn't a family, so a regular weight was never found. */
++    for (i = 0; i < collection->count; i++)
++    {
++        if (!wcsicmp(name, collection->FontFamilies[i]->FamilyName))
++        {
++            status = GdipCloneFontFamily(collection->FontFamilies[i], family);
++            TRACE("<-- %p (by name)\n", *family);
++            return status;
++        }
++    }
++
+     status = FontFamilyNotFound;
+ 
+     hdc = CreateCompatibleDC(0);
+@@ -1140,6 +1154,7 @@ GpStatus WINGDIPAPI GdipPrivateAddFontFile(GpFontCollection *collection, GDIPCON
+ 
+ #define TT_MAC_ID_SIMPLIFIED_CHINESE    25
+ 
++#define NAME_ID_FONT_FAMILY     1
+ #define NAME_ID_FULL_FONT_NAME  4
+ 
+ typedef struct {
+@@ -1488,7 +1503,11 @@ GpStatus WINGDIPAPI GdipPrivateAddMemoryFont(GpFontCollection* fontCollection,
+     if (!fontCollection || !memory || !length)
+         return InvalidParameter;
+ 
+-    name = load_ttf_name_id(memory, length, NAME_ID_FULL_FONT_NAME);
++    /* GDI enumerates by family name: with the full name ("Inter Display
++     * Regular") the font's family ("Inter Display") was never added. */
++    name = load_ttf_name_id(memory, length, NAME_ID_FONT_FAMILY);
++    if (!name)
++        name = load_ttf_name_id(memory, length, NAME_ID_FULL_FONT_NAME);
+     if (!name)
+         return OutOfMemory;
+ 
+diff --git a/dlls/gdiplus/graphics.c b/dlls/gdiplus/graphics.c
+index 79f26cd..5785477 100644
+--- a/dlls/gdiplus/graphics.c
++++ b/dlls/gdiplus/graphics.c
+@@ -3774,6 +3774,163 @@ end:
+     return retval;
+ }
+ 
++/* ---- anti-aliased paths (HXS) ----------------------------------------------
++ * With SmoothingModeAntiAlias / HighQuality, Windows draws path edges with
++ * partial coverage; GDI and regions only know whole pixels (stair steps).
++ * Coverage here is exact across each row and sampled at 16 heights per row,
++ * with the path's fill rule; the brush colours are then blended by it. */
++static BOOL graphics_antialias(GpGraphics *graphics)
++{
++    return graphics->smoothing == SmoothingModeAntiAlias ||
++           graphics->smoothing == SmoothingModeHighQuality ||
++           graphics->smoothing == 5 /* AntiAlias8x4 */ ||
++           graphics->smoothing == 6 /* AntiAlias8x8 */;
++}
++
++struct aa_edge { REAL x0, y0, x1, y1; int dir; };
++struct aa_cross { REAL x; int dir; };
++
++static void aa_add_span(float *row, INT width, REAL xa, REAL xb, float v)
++{
++    INT ia, ib, k;
++    if (xa < 0) xa = 0;
++    if (xb > width) xb = width;
++    if (xb <= xa) return;
++    ia = (INT)floorf(xa);
++    ib = (INT)floorf(xb);
++    if (ia == ib) { row[ia] += (xb - xa) * v; return; }
++    row[ia] += (ia + 1 - xa) * v;
++    for (k = ia + 1; k < ib; k++) row[k] += v;
++    if (ib < width) row[ib] += (xb - ib) * v;
++}
++
++#define AA_SUBROWS 16
++
++static GpStatus AA_GdipFillPath(GpGraphics *graphics, GpBrush *brush, GpPath *path)
++{
++    GpStatus stat;
++    GpPath *flat;
++    GpMatrix m;
++    GpRectF dev;
++    GpPointF *pts;
++    BYTE *types;
++    struct aa_edge *edges = NULL;
++    struct aa_cross *cross = NULL;
++    float *cover = NULL;
++    DWORD *pixels = NULL;
++    GpRect area;
++    INT n, i, j, start, ne = 0, y, sub, w, h;
++    REAL minx = 1e30f, miny = 1e30f, maxx = -1e30f, maxy = -1e30f, off;
++
++    if (!brush_can_fill_pixels(brush))
++        return NotImplemented;
++
++    stat = GdipClonePath(path, &flat);
++    if (stat != Ok) return stat;
++    stat = get_graphics_transform(graphics, WineCoordinateSpaceGdiDevice, CoordinateSpaceWorld, &m);
++    if (stat == Ok) stat = GdipFlattenPath(flat, &m, 0.25);
++    if (stat != Ok) { GdipDeletePath(flat); return stat; }
++
++    /* pixel centres sit on whole coordinates unless the offset mode is Half */
++    off = (graphics->pixeloffset == PixelOffsetModeHalf ||
++           graphics->pixeloffset == PixelOffsetModeHighQuality) ? 0.0f : 0.5f;
++
++    n = flat->pathdata.Count;
++    pts = flat->pathdata.Points;
++    types = flat->pathdata.Types;
++    edges = malloc(sizeof(*edges) * (n + 1));
++    cross = malloc(sizeof(*cross) * (n + 1));
++    if (!edges || !cross) { stat = OutOfMemory; goto done; }
++
++    for (i = 0, start = 0; i < n; i++)
++    {
++        GpPointF a = pts[i];
++        minx = fminf(minx, a.X + off); maxx = fmaxf(maxx, a.X + off);
++        miny = fminf(miny, a.Y + off); maxy = fmaxf(maxy, a.Y + off);
++        if (i == n - 1 || (types[i + 1] & PathPointTypePathTypeMask) == PathPointTypeStart)
++        {
++            for (j = start; j <= i; j++)   /* every figure is closed for filling */
++            {
++                GpPointF p = pts[j], q = (j == i) ? pts[start] : pts[j + 1];
++                if (p.Y == q.Y) continue;
++                edges[ne].x0 = p.X + off; edges[ne].y0 = p.Y + off;
++                edges[ne].x1 = q.X + off; edges[ne].y1 = q.Y + off;
++                edges[ne].dir = q.Y > p.Y ? 1 : -1;
++                ne++;
++            }
++            start = i + 1;
++        }
++    }
++    if (!ne) goto done;
++
++    stat = get_graphics_device_bounds(graphics, &dev);
++    if (stat != Ok) goto done;
++    area.X = max((INT)floorf(minx), (INT)floorf(dev.X));
++    area.Y = max((INT)floorf(miny), (INT)floorf(dev.Y));
++    w = min((INT)ceilf(maxx), (INT)ceilf(dev.X + dev.Width)) - area.X;
++    h = min((INT)ceilf(maxy), (INT)ceilf(dev.Y + dev.Height)) - area.Y;
++    if (w <= 0 || h <= 0) goto done;
++    area.Width = w; area.Height = h;
++
++    cover = calloc((SIZE_T)w * h, sizeof(*cover));
++    pixels = malloc((SIZE_T)w * h * 4);
++    if (!cover || !pixels) { stat = OutOfMemory; goto done; }
++
++    for (y = 0; y < h; y++)
++    {
++        float *row = cover + (SIZE_T)y * w;
++        for (sub = 0; sub < AA_SUBROWS; sub++)
++        {
++            REAL sy = area.Y + y + (sub + 0.5f) / AA_SUBROWS;
++            INT nc = 0, wind = 0;
++            for (i = 0; i < ne; i++)
++            {
++                const struct aa_edge *e = &edges[i];
++                REAL lo = fminf(e->y0, e->y1), hi = fmaxf(e->y0, e->y1);
++                if (sy < lo || sy >= hi) continue;
++                cross[nc].x = e->x0 + (sy - e->y0) * (e->x1 - e->x0) / (e->y1 - e->y0) - area.X;
++                cross[nc].dir = e->dir;
++                for (j = nc++; j > 0 && cross[j - 1].x > cross[j].x; j--)
++                {
++                    struct aa_cross t = cross[j]; cross[j] = cross[j - 1]; cross[j - 1] = t;
++                }
++            }
++            for (i = 0; i + 1 < nc; i++)
++            {
++                BOOL inside;
++                wind += cross[i].dir;
++                inside = flat->fill == FillModeAlternate ? ((i + 1) & 1) : wind != 0;
++                if (inside)
++                    aa_add_span(row, w, cross[i].x, cross[i + 1].x, 1.0f / AA_SUBROWS);
++            }
++        }
++    }
++
++    stat = brush_fill_pixels(graphics, brush, pixels, &area, w);
++    if (stat != Ok) goto done;
++
++    for (i = 0; i < w * h; i++)
++    {
++        float c = cover[i];
++        DWORD a = pixels[i] >> 24;
++        if (c >= 0.999f) continue;
++        a = (DWORD)(a * (c <= 0 ? 0 : c) + 0.5f);
++        pixels[i] = (pixels[i] & 0x00ffffff) | (a << 24);
++    }
++
++    gdi_transform_acquire(graphics);
++    stat = alpha_blend_pixels(graphics, area.X, area.Y, (BYTE *)pixels, w, h, w * 4, PixelFormat32bppARGB);
++    gdi_transform_release(graphics);
++
++done:
++    free(pixels);
++    free(cover);
++    free(cross);
++    free(edges);
++    GdipDeletePath(flat);
++    return stat;
++}
++
+ static GpStatus SOFTWARE_GdipDrawThinPath(GpGraphics *graphics, GpPen *pen, GpPath *path)
+ {
+     GpStatus stat;
+@@ -4163,14 +4320,36 @@ static GpStatus SOFTWARE_GdipDrawPath(GpGraphics *graphics, GpPen *pen, GpPath *
+     GpPath *wide_path;
+     GpMatrix *transform=NULL;
+     REAL flatness=1.0;
++    GpPen *aa_pen = NULL;
+ 
++    /* Anti-aliased thin lines: a 1-pixel wide outline, filled smoothly. */
++    if (graphics_antialias(graphics) && brush_can_fill_pixels(pen->brush))
++    {
++        BOOL thin = pen->unit == UnitPixel && pen->width < 1.0;
++        if (pen->unit != UnitPixel)
++        {
++            GpPointF pt[3] = {{0,0}, {1,0}, {0,1}};
++            pt[1].X = pen->width; pt[2].Y = pen->width;
++            if (gdip_transform_points(graphics, WineCoordinateSpaceGdiDevice, CoordinateSpaceWorld, pt, 3) == Ok)
++                thin = (pt[1].X-pt[0].X)*(pt[1].X-pt[0].X) + (pt[1].Y-pt[0].Y)*(pt[1].Y-pt[0].Y) < 1.0 &&
++                       (pt[2].X-pt[0].X)*(pt[2].X-pt[0].X) + (pt[2].Y-pt[0].Y)*(pt[2].Y-pt[0].Y) < 1.0;
++        }
++        if (thin && GdipClonePen(pen, &aa_pen) == Ok)
++        {
++            aa_pen->width = 1.0;
++            aa_pen->unit = UnitPixel;
++            stat = SOFTWARE_GdipDrawPath(graphics, aa_pen, path);
++            GdipDeletePen(aa_pen);
++            return stat;
++        }
++    }
+     /* Check if the final pen thickness in pixels is too thin. */
+-    if (pen->unit == UnitPixel)
++    else if (pen->unit == UnitPixel)
+     {
+         if (pen->width < 1.415)
+             return SOFTWARE_GdipDrawThinPath(graphics, pen, path);
+     }
+-    else
++    else if (!graphics_antialias(graphics) || !brush_can_fill_pixels(pen->brush))
+     {
+         GpPointF points[3] = {{0,0}, {1,0}, {0,1}};
+ 
+@@ -4195,6 +4374,28 @@ static GpStatus SOFTWARE_GdipDrawPath(GpGraphics *graphics, GpPen *pen, GpPath *
+     if (stat != Ok)
+         return stat;
+ 
++    /* Widening mishandles zero-length lines inside a figure (a point repeated,
++     * as in a box with square corners: "x,0 x,0"): drop the repeats first.
++     * A dropped point's close flag moves to the point before it. */
++    if (graphics_antialias(graphics))
++    {
++        GpPointF *p = wide_path->pathdata.Points;
++        BYTE *t = wide_path->pathdata.Types;
++        INT i, o = 0, n = wide_path->pathdata.Count;
++        for (i = 0; i < n; i++)
++        {
++            if (o > 0 && (t[i] & PathPointTypePathTypeMask) == PathPointTypeLine &&
++                (t[o - 1] & PathPointTypePathTypeMask) != PathPointTypeBezier &&
++                p[i].X == p[o - 1].X && p[i].Y == p[o - 1].Y)
++            {
++                t[o - 1] |= t[i] & ~PathPointTypePathTypeMask;
++                continue;
++            }
++            p[o] = p[i]; t[o] = t[i]; o++;
++        }
++        wide_path->pathdata.Count = o;
++    }
++
+     if (pen->unit == UnitPixel)
+     {
+         /* We have to transform this to device coordinates to get the widths right. */
+@@ -4261,7 +4462,8 @@ GpStatus WINGDIPAPI GdipDrawPath(GpGraphics *graphics, GpPen *pen, GpPath *path)
+ 
+     if (is_metafile_graphics(graphics))
+         retval = METAFILE_DrawPath((GpMetafile*)graphics->image, pen, path);
+-    else if (!has_gdi_dc(graphics) || graphics->alpha_hdc || !brush_can_fill_path(pen->brush, FALSE))
++    else if (!has_gdi_dc(graphics) || graphics->alpha_hdc || !brush_can_fill_path(pen->brush, FALSE) ||
++             graphics_antialias(graphics))
+         retval = SOFTWARE_GdipDrawPath(graphics, pen, path);
+     else
+         retval = GDI32_GdipDrawPath(graphics, pen, path);
+@@ -4613,7 +4815,10 @@ GpStatus WINGDIPAPI GdipFillPath(GpGraphics *graphics, GpBrush *brush, GpPath *p
+     if (is_metafile_graphics(graphics))
+         return METAFILE_FillPath((GpMetafile*)graphics->image, brush, path);
+ 
+-    if (!graphics->image && !graphics->alpha_hdc)
++    if (graphics_antialias(graphics))
++        stat = AA_GdipFillPath(graphics, brush, path);
++
++    if (stat == NotImplemented && !graphics->image && !graphics->alpha_hdc)
+         stat = GDI32_GdipFillPath(graphics, brush, path);
+ 
+     if (stat == NotImplemented)
+@@ -7905,6 +8110,13 @@ static GpStatus SOFTWARE_GdipDrawDriverString(GpGraphics *graphics, GDIPCONST UI
+     if (!(flags & DriverStringOptionsCmapLookup))
+         ggo_flags |= GGO_GLYPH_INDEX;
+ 
++    /* Smooth text modes keep the outlines' real stem widths, as on Windows:
++     * hinted, a semi-bold stem of 1.4 px snaps to 1 px and looks regular. */
++    if (graphics->texthint == TextRenderingHintSystemDefault ||
++        graphics->texthint == TextRenderingHintAntiAlias ||
++        graphics->texthint == TextRenderingHintClearTypeGridFit)
++        ggo_flags |= GGO_UNHINTED;
++
+     if (flags & unsupported_flags)
+         FIXME("Ignoring flags %x\n", flags & unsupported_flags);
+ 
+@@ -8061,6 +8273,18 @@ static GpStatus SOFTWARE_GdipDrawDriverString(GpGraphics *graphics, GDIPCONST UI
+         return stat;
+     }
+ 
++    /* Text contrast (GdipSetTextContrast, 0..12, default 4): like Windows,
++     * strengthen partly covered pixels so small anti-aliased text keeps its
++     * weight; with a plain linear blend it looks thin and washed out. */
++    {
++        BYTE contrast_lut[65];
++        double gamma = 1.0 + 0.5 * min(graphics->textcontrast, 12);
++        for (x = 0; x <= 64; x++)
++            contrast_lut[x] = (BYTE)floor(64.0 * (1.0 - pow(1.0 - x / 64.0, gamma)) + 0.5);
++        for (y = 0; y < text_mask_stride * (max_y - min_y); y++)
++            text_mask[y] = contrast_lut[min(text_mask[y], 64)];
++    }
++
+     /* multiply the brush data by the mask */
+     for (y=0; y<pixel_area.Height; y++)
+     {
+@@ -8103,9 +8327,13 @@ static GpStatus draw_driver_string(GpGraphics *graphics, GDIPCONST UINT16 *text,
+         return METAFILE_DrawDriverString((GpMetafile*)graphics->image, text, length, font,
+             format, brush, positions, flags, matrix);
+ 
++    /* Smooth text is drawn here like Windows' GDI+ does (never by GDI, whose
++     * hinted glyphs thin semi-bold stems); GDI only for 1-bit text. */
+     if (has_gdi_dc(graphics) && !graphics->alpha_hdc &&
+         brush->bt == BrushTypeSolidColor &&
+-        (((GpSolidFill*)brush)->color & 0xff000000) == 0xff000000)
++        (((GpSolidFill*)brush)->color & 0xff000000) == 0xff000000 &&
++        (graphics->texthint == TextRenderingHintSingleBitPerPixel ||
++         graphics->texthint == TextRenderingHintSingleBitPerPixelGridFit))
+         stat = GDI32_GdipDrawDriverString(graphics, text, length, font, format,
+                                           brush, positions, flags, matrix);
+     if (stat == NotImplemented)
