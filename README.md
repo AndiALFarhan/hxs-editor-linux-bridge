@@ -6,7 +6,7 @@ One small installer. Run it once after installing the Helix Stadium app, and it 
 
 **Free for personal use.** © 2026 ANDiALF. All rights reserved. See [LICENSE](LICENSE).
 
-> Unofficial. Not made by, endorsed by or affiliated with Line 6 or Yamaha Guitar Group. "Line 6", "Helix" and "Helix Stadium" are their trademarks.
+> Independent project. Not made by, endorsed by or affiliated with Line 6 or Yamaha Guitar Group. "Line 6", "Helix" and "Helix Stadium" are their trademarks.
 
 ## Who is this for?
 
