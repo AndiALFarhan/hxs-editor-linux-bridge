@@ -67,7 +67,7 @@ Remove everything again:
 bash hxs-editor-linux-bridge.sh --uninstall
 ```
 
-**Coming from version 3.1.0 or older?** Those versions are discontinued. Run the new installer once yourself; after that it updates itself again.
+**Coming from version 3.1.0 or older?** Those versions are discontinued. Run the new installer once yourself; after that it updates itself again. The installer removes the old version's files (it names them as it does so) and replaces them with the current version.
 
 ## Updating the Helix app or firmware
 
