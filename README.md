@@ -4,6 +4,10 @@
 
 One small installer. Run it once after installing the Helix Stadium app, and it sets everything up by itself.
 
+### ⬇️ [Download the installer (latest release)](https://github.com/AndiALFarhan/hxs-editor-linux-bridge/releases/latest)
+
+On the release page, download **`hxs-editor-linux-bridge.sh`** and run `bash ~/Downloads/hxs-editor-linux-bridge.sh`. Ignore the "Source code" links: GitHub adds them to every release automatically.
+
 **Free for personal use.** © 2026 ANDiALF. All rights reserved. See [LICENSE](LICENSE).
 
 Versions before 3.1.1 are discontinued: they are no longer offered, supported or updated. Please use the latest release.
