@@ -41,7 +41,9 @@ It does **not** help with the original Helix, HX Stomp or HX Edit: those connect
 
 **Look and feel**
 - Smooth shapes, lines and icons, fuller text, the app's own fonts
-- Smooth resizing without white flashes, opens maximized
+- Smooth resizing: the window's picture stretches along while you drag, without gray or white areas; opens maximized
+- A smallest window size, so icons and the preset name don't overlap; snapping to half the screen works
+- On GNOME, with the GNOME-frame Proton (step 4 below): a faster start, most of all on laptops with an NVIDIA card
 - Dark menus and message boxes in your desktop's style, your desktop's font
 - On GNOME: GNOME's own window frame (optional)
 - Dragged blocks look as on Windows
