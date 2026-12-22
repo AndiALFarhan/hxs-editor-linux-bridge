@@ -1,3 +1,5 @@
+<img src="logo.svg" width="112" alt="HXS Editor Linux Bridge logo: two guitar cables, purple and turquoise, bent into an X">
+
 # HXS Editor Linux Bridge
 
 **Use the Line 6 Helix Stadium editor on Linux as if it were a native app**: over USB or Wi-Fi, with fast auto-connect, a fully working Green Room, firmware-update connection over USB, smooth Windows-like drawing, and a window that fits your desktop.
@@ -65,8 +67,10 @@ It does **not** help with the original Helix, HX Stomp or HX Edit: those connect
    ```
    bash ~/Downloads/hxs-editor-linux-bridge.sh
    ```
-   It finds Line 6's file, asks before it does anything, and downloads what runs the app: about 700 MB, plus 300 MB for Green Room.
+   It opens a window, finds Line 6's file, asks before it does anything, and downloads what runs the app: about 700 MB, plus 300 MB for Green Room.
 3. Start **Helix Stadium** from your apps menu. **The first time**, open the *Devices* menu and connect to **"Helix Stadium"** once. After that it connects by itself.
+
+<img src="installer.png" width="900" alt="The installer in six steps: start, install the app, progress, desktop icon, Green Room, done">
 
 **Already have the app in Steam or Wine?** Skip step 1: the installer finds it and sets it up there. For the native window frame on GNOME, restart Steam after the install, then choose *Helix Stadium → Properties → Compatibility → "Proton ... + GNOME frame (HXS)"*. To get a separate copy without Steam instead:
 ```
