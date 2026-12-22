@@ -45,10 +45,217 @@ index 5daa910..1307e5f 100644
          return OutOfMemory;
  
 diff --git a/dlls/gdiplus/graphics.c b/dlls/gdiplus/graphics.c
-index 79f26cd..5785477 100644
+index 79f26cd..f57fa14 100644
 --- a/dlls/gdiplus/graphics.c
 +++ b/dlls/gdiplus/graphics.c
-@@ -3774,6 +3774,163 @@ end:
+@@ -1217,6 +1217,165 @@ static ARGB resample_bitmap_pixel(GDIPCONST GpRect *src_rect, LPBYTE bits, UINT
+     }
+ }
+ 
++/* ---- high quality shrinking (HXS) ------------------------------------------
++ * The high quality modes prefilter when a picture is drawn smaller: every
++ * source pixel counts. Plain bilinear looks at 4 of them only, so thin lines
++ * of an icon drawn at a fraction of its size partly vanish in between.
++ * Two passes (columns, then rows) with the mode's kernel widened by the scale. */
++struct shrink_axis
++{
++    INT *first, *count;     /* per destination pixel: source pixels it uses */
++    float *weights;         /* "taps" for each destination pixel */
++    INT taps;
++};
++
++static float shrink_kernel(float x, BOOL cubic)
++{
++    x = fabsf(x);
++    if (!cubic) return x < 1.0f ? 1.0f - x : 0.0f;
++    if (x < 1.0f) return (1.5f * x - 2.5f) * x * x + 1.0f;
++    if (x < 2.0f) return ((-0.5f * x + 2.5f) * x - 4.0f) * x + 2.0f;
++    return 0.0f;
++}
++
++static void free_shrink_axis(struct shrink_axis *axis)
++{
++    free(axis->first);
++    free(axis->count);
++    free(axis->weights);
++}
++
++/* Destination pixel i has its centre at source coordinate start + i * step
++ * (source pixel centres sit on whole numbers). Source pixels outside
++ * [lo, hi) don't count; count stays 0 where the centre is outside
++ * [from, to): nothing is drawn there. */
++static BOOL init_shrink_axis(struct shrink_axis *axis, INT size, REAL start, REAL step,
++    REAL from, REAL to, INT lo, INT hi, BOOL cubic)
++{
++    float scale = max(fabsf(step), 1.0f), radius = (cubic ? 2.0f : 1.0f) * scale;
++    INT i, j;
++
++    axis->taps = (INT)ceilf(radius) * 2 + 1;
++    axis->first = calloc(size, sizeof(*axis->first));
++    axis->count = calloc(size, sizeof(*axis->count));
++    axis->weights = calloc((size_t)size * axis->taps, sizeof(*axis->weights));
++    if (!axis->first || !axis->count || !axis->weights) return FALSE;
++
++    for (i = 0; i < size; i++)
++    {
++        float centre = start + i * step, total = 0.0f, *w = axis->weights + (size_t)i * axis->taps;
++        INT first = max((INT)ceilf(centre - radius), lo), last = min((INT)floorf(centre + radius), hi - 1);
++
++        if (centre < from || centre >= to || last < first) continue;
++        last = min(last, first + axis->taps - 1);
++        for (j = first; j <= last; j++) total += w[j - first] = shrink_kernel((j - centre) / scale, cubic);
++        if (fabsf(total) < 1e-6f) continue;
++        for (j = first; j <= last; j++) w[j - first] /= total;
++        axis->first[i] = first;
++        axis->count[i] = last - first + 1;
++    }
++    return TRUE;
++}
++
++static BYTE shrink_channel(float v, float alpha)
++{
++    v = v * 255.0f / alpha + 0.5f;
++    return v <= 0.0f ? 0 : v >= 255.0f ? 255 : (BYTE)v;
++}
++
++/* src: ARGB pixels of src_rect; limit: the part of the bitmap being drawn. */
++static GpStatus shrink_bitmap(const ARGB *src, const GpRect *src_rect, const GpRect *limit,
++    const GpRectF *area, ARGB *dst, INT width, INT height, REAL x0, REAL y0, REAL dx, REAL dy, BOOL cubic)
++{
++    struct shrink_axis h = {0}, v = {0};
++    float *rows = NULL, *sum = NULL;
++    INT x, y, i, k, top = INT_MAX, bottom = 0;
++    GpStatus stat = OutOfMemory;
++
++    if (!init_shrink_axis(&h, width, x0, dx, area->X, area->X + area->Width,
++                          limit->X, limit->X + limit->Width, cubic) ||
++        !init_shrink_axis(&v, height, y0, dy, area->Y, area->Y + area->Height,
++                          limit->Y, limit->Y + limit->Height, cubic))
++        goto done;
++
++    for (y = 0; y < height; y++)            /* the source rows needed (less when clipped) */
++        if (v.count[y])
++        {
++            top = min(top, v.first[y]);
++            bottom = max(bottom, v.first[y] + v.count[y]);
++        }
++    if (top >= bottom)
++    {
++        stat = Ok;
++        goto done;
++    }
++    rows = malloc((size_t)(bottom - top) * width * 4 * sizeof(float));
++    sum = malloc((size_t)width * 4 * sizeof(float));
++    if (!rows || !sum) goto done;
++
++    for (y = top; y < bottom; y++)          /* shrink each row, colours times alpha */
++    {
++        const ARGB *in = src + (size_t)(y - src_rect->Y) * src_rect->Width;
++        float *out = rows + (size_t)(y - top) * width * 4;
++
++        for (x = 0; x < width; x++, out += 4)
++        {
++            const float *w = h.weights + (size_t)x * h.taps;
++            const ARGB *p = in + h.first[x] - src_rect->X;
++            float a = 0.0f, r = 0.0f, g = 0.0f, b = 0.0f;
++
++            for (i = 0; i < h.count[x]; i++)
++            {
++                ARGB c = p[i];
++                float wa;
++
++                if (!(c >> 24)) continue;
++                wa = w[i] * (c >> 24);
++                a += wa;
++                r += wa * ((c >> 16) & 0xff);
++                g += wa * ((c >> 8) & 0xff);
++                b += wa * (c & 0xff);
++            }
++            out[0] = b / 255.0f;
++            out[1] = g / 255.0f;
++            out[2] = r / 255.0f;
++            out[3] = a;
++        }
++    }
++
++    for (y = 0; y < height; y++, dst += width)      /* then the columns */
++    {
++        const float *w = v.weights + (size_t)y * v.taps;
++
++        if (!v.count[y]) continue;
++        memset(sum, 0, (size_t)width * 4 * sizeof(float));
++        for (i = 0; i < v.count[y]; i++)
++        {
++            const float *in = rows + (size_t)(v.first[y] + i - top) * width * 4;
++            float f = w[i];
++
++            for (k = 0; k < width * 4; k++) sum[k] += f * in[k];
++        }
++        for (x = 0; x < width; x++)
++        {
++            float a = sum[x * 4 + 3];
++
++            if (!h.count[x] || a < 0.5f) continue;
++            dst[x] = ((ARGB)(a >= 255.0f ? 255 : (BYTE)(a + 0.5f)) << 24) |
++                     (shrink_channel(sum[x * 4 + 2], a) << 16) |
++                     (shrink_channel(sum[x * 4 + 1], a) << 8) | shrink_channel(sum[x * 4], a);
++        }
++    }
++    stat = Ok;
++
++done:
++    free_shrink_axis(&h);
++    free_shrink_axis(&v);
++    free(rows);
++    free(sum);
++    return stat;
++}
++
+ static REAL intersect_line_scanline(const GpPointF *p1, const GpPointF *p2, REAL y)
+ {
+     return (p1->X - p2->X) * (p2->Y - y) / (p2->Y - p1->Y) + p2->X;
+@@ -3389,6 +3548,8 @@ GpStatus WINGDIPAPI GdipDrawImagePointsRect(GpGraphics *graphics, GpImage *image
+                 REAL x_dx, x_dy, y_dx, y_dy;
+                 ARGB *dst_color;
+                 GpPointF src_pointf_row, src_pointf;
++                GpRect limit;
++                GpRectF area;
+ 
+                 m11 = (ptf[1].X - ptf[0].X) / srcwidth;
+                 m12 = (ptf[1].Y - ptf[0].Y) / srcwidth;
+@@ -3428,7 +3589,30 @@ GpStatus WINGDIPAPI GdipDrawImagePointsRect(GpGraphics *graphics, GpImage *image
+                 src_pointf_row.Y = dst_to_src.matrix[5] +
+                                    dst_area.left * x_dy + dst_area.top * y_dy;
+ 
+-                for (y = dst_area.top; y < dst_area.bottom;
++                limit.X = max(src_area.X, (INT)floorf(srcx));
++                limit.Y = max(src_area.Y, (INT)floorf(srcy));
++                limit.Width = min(src_area.X + src_area.Width, (INT)ceilf(srcx + srcwidth)) - limit.X;
++                limit.Height = min(src_area.Y + src_area.Height, (INT)ceilf(srcy + srcheight)) - limit.Y;
++                set_rect(&area, srcx, srcy, srcwidth, srcheight);
++
++                if ((interpolation == InterpolationModeHighQualityBilinear ||
++                     interpolation == InterpolationModeHighQualityBicubic) &&
++                    fabsf(x_dy) < 1e-4f && fabsf(y_dx) < 1e-4f &&
++                    (fabsf(x_dx) > 1.01f || fabsf(y_dy) > 1.01f) &&
++                    limit.Width > 0 && limit.Height > 0)
++                {
++                    stat = shrink_bitmap((ARGB *)src_data, &src_area, &limit, &area, dst_color,
++                                         dst_area.right - dst_area.left, dst_area.bottom - dst_area.top,
++                                         src_pointf_row.X, src_pointf_row.Y, x_dx, y_dy,
++                                         interpolation == InterpolationModeHighQualityBicubic);
++                    if (stat != Ok)
++                    {
++                        free(src_data);
++                        free(dst_dyn_data);
++                        return stat;
++                    }
++                }
++                else for (y = dst_area.top; y < dst_area.bottom;
+                      y++, src_pointf_row.X += y_dx, src_pointf_row.Y += y_dy)
+                 {
+                     for (x = dst_area.left, src_pointf = src_pointf_row; x < dst_area.right;
+@@ -3774,6 +3958,163 @@ end:
      return retval;
  }
  
@@ -212,7 +419,7 @@ index 79f26cd..5785477 100644
  static GpStatus SOFTWARE_GdipDrawThinPath(GpGraphics *graphics, GpPen *pen, GpPath *path)
  {
      GpStatus stat;
-@@ -4163,14 +4320,36 @@ static GpStatus SOFTWARE_GdipDrawPath(GpGraphics *graphics, GpPen *pen, GpPath *
+@@ -4163,14 +4504,36 @@ static GpStatus SOFTWARE_GdipDrawPath(GpGraphics *graphics, GpPen *pen, GpPath *
      GpPath *wide_path;
      GpMatrix *transform=NULL;
      REAL flatness=1.0;
@@ -251,7 +458,7 @@ index 79f26cd..5785477 100644
      {
          GpPointF points[3] = {{0,0}, {1,0}, {0,1}};
  
-@@ -4195,6 +4374,28 @@ static GpStatus SOFTWARE_GdipDrawPath(GpGraphics *graphics, GpPen *pen, GpPath *
+@@ -4195,6 +4558,28 @@ static GpStatus SOFTWARE_GdipDrawPath(GpGraphics *graphics, GpPen *pen, GpPath *
      if (stat != Ok)
          return stat;
  
@@ -280,7 +487,7 @@ index 79f26cd..5785477 100644
      if (pen->unit == UnitPixel)
      {
          /* We have to transform this to device coordinates to get the widths right. */
-@@ -4261,7 +4462,8 @@ GpStatus WINGDIPAPI GdipDrawPath(GpGraphics *graphics, GpPen *pen, GpPath *path)
+@@ -4261,7 +4646,8 @@ GpStatus WINGDIPAPI GdipDrawPath(GpGraphics *graphics, GpPen *pen, GpPath *path)
  
      if (is_metafile_graphics(graphics))
          retval = METAFILE_DrawPath((GpMetafile*)graphics->image, pen, path);
@@ -290,7 +497,7 @@ index 79f26cd..5785477 100644
          retval = SOFTWARE_GdipDrawPath(graphics, pen, path);
      else
          retval = GDI32_GdipDrawPath(graphics, pen, path);
-@@ -4613,7 +4815,10 @@ GpStatus WINGDIPAPI GdipFillPath(GpGraphics *graphics, GpBrush *brush, GpPath *p
+@@ -4613,7 +4999,10 @@ GpStatus WINGDIPAPI GdipFillPath(GpGraphics *graphics, GpBrush *brush, GpPath *p
      if (is_metafile_graphics(graphics))
          return METAFILE_FillPath((GpMetafile*)graphics->image, brush, path);
  
@@ -302,7 +509,7 @@ index 79f26cd..5785477 100644
          stat = GDI32_GdipFillPath(graphics, brush, path);
  
      if (stat == NotImplemented)
-@@ -7905,6 +8110,13 @@ static GpStatus SOFTWARE_GdipDrawDriverString(GpGraphics *graphics, GDIPCONST UI
+@@ -7905,6 +8294,13 @@ static GpStatus SOFTWARE_GdipDrawDriverString(GpGraphics *graphics, GDIPCONST UI
      if (!(flags & DriverStringOptionsCmapLookup))
          ggo_flags |= GGO_GLYPH_INDEX;
  
@@ -316,7 +523,7 @@ index 79f26cd..5785477 100644
      if (flags & unsupported_flags)
          FIXME("Ignoring flags %x\n", flags & unsupported_flags);
  
-@@ -8061,6 +8273,18 @@ static GpStatus SOFTWARE_GdipDrawDriverString(GpGraphics *graphics, GDIPCONST UI
+@@ -8061,6 +8457,18 @@ static GpStatus SOFTWARE_GdipDrawDriverString(GpGraphics *graphics, GDIPCONST UI
          return stat;
      }
  
@@ -335,7 +542,7 @@ index 79f26cd..5785477 100644
      /* multiply the brush data by the mask */
      for (y=0; y<pixel_area.Height; y++)
      {
-@@ -8103,9 +8327,13 @@ static GpStatus draw_driver_string(GpGraphics *graphics, GDIPCONST UINT16 *text,
+@@ -8103,9 +8511,13 @@ static GpStatus draw_driver_string(GpGraphics *graphics, GDIPCONST UINT16 *text,
          return METAFILE_DrawDriverString((GpMetafile*)graphics->image, text, length, font,
              format, brush, positions, flags, matrix);
  
