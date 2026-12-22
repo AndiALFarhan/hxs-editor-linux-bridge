@@ -12,6 +12,16 @@ Complete corresponding source: Wine from <https://github.com/ValveSoftware/wine>
 
 The bridge program is compiled with Nuitka and contains the CPython 3.12 runtime and standard library (python-build-standalone), including statically linked OpenSSL, zlib, bzip2, xz/liblzma, libffi, expat and mpdecimal. Copyright © 2001 Python Software Foundation; All Rights Reserved. Licensed under the PSF License Agreement; the full text is in [`licenses/PYTHON-LICENSE.txt`](licenses/PYTHON-LICENSE.txt), and the licenses of the included libraries (and of Nuitka's runtime parts) are in [`licenses/BUNDLED-LIBRARIES.txt`](licenses/BUNDLED-LIBRARIES.txt).
 
+## umu-launcher, Proton and the Steam Linux Runtime
+
+Not included. When the installer sets up the Helix Stadium app without Steam or Wine, it downloads these from their makers:
+
+- umu-launcher (GPL-3.0) from <https://github.com/Open-Wine-Components/umu-launcher>
+- UMU-Proton, a build of Valve's Proton, which contains Wine (LGPL-2.1-or-later) and other parts under their own licenses, listed in its folder, from <https://github.com/Open-Wine-Components/umu-proton>
+- the Steam Linux Runtime, which umu-launcher downloads from Valve (<https://repo.steampowered.com>)
+
+The Helix Stadium app isn't included either: you download it from Line 6 yourself, under Line 6's license.
+
 ## Microsoft WebView2
 
 Not included. If you choose it during install, the installer downloads Microsoft's WebView2 runtime directly from Microsoft; it is covered by Microsoft's own license terms.

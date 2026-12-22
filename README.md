@@ -2,7 +2,7 @@
 
 **Use the Line 6 Helix Stadium editor on Linux as if it were a native app**: over USB or Wi-Fi, with fast auto-connect, a fully working Green Room, firmware-update connection over USB, smooth Windows-like drawing, and a window that fits your desktop.
 
-One small installer. Run it once after installing the Helix Stadium app, and it sets everything up by itself.
+One small installer sets everything up by itself. **You don't need Steam or Wine**: it can install the Helix Stadium app for you. Already have the app in Steam or Wine? Then it uses that one.
 
 ### ⬇️ [Download the installer (latest release)](https://github.com/AndiALFarhan/hxs-editor-linux-bridge/releases/latest)
 
@@ -16,11 +16,15 @@ Versions before 3.1.1 are discontinued: they are no longer offered, supported or
 
 ## Who is this for?
 
-Owners of a **Helix Stadium** or **Helix Stadium XL** who run the **Helix Stadium app** on Linux through **Steam (Proton)** or **Wine**.
+Owners of a **Helix Stadium** or **Helix Stadium XL** who want to use the **Helix Stadium app** on Linux: without Steam or Wine, or with the app they already have in **Steam (Proton)** or **Wine**.
 
 It does **not** help with the original Helix, HX Stomp or HX Edit: those connect only through Line 6's Windows USB driver.
 
 ## What you get
+
+**Installing**
+- **No Steam or Wine needed**: the installer gets what runs the app, installs the app from Line 6's own file, and puts Helix Stadium in your apps menu (and on your desktop, if you like)
+- Works with the app you already have in Steam, Flatpak Steam or Wine too
 
 **Connecting**
 - **USB works**, and the title shows "(USB)" as on Windows
@@ -31,7 +35,7 @@ It does **not** help with the original Helix, HX Stomp or HX Edit: those connect
 
 **Green Room**
 - The Green Room tab loads and works fully: browsing, clicks in the right place, **Load in App** and **Audition**
-- No black or white flashes when switching tabs, resizing or maximizing; the loading screen shows as on Windows
+- No black, gray or white flashes when switching tabs, resizing or maximizing; the first time, the Green Room logo stays until the page is complete
 - **Load in App on the Green Room website** (Firefox, Chrome, ...) opens the preset straight in the app
 
 **Presets and files**
@@ -40,10 +44,11 @@ It does **not** help with the original Helix, HX Stomp or HX Edit: those connect
 - File dialogs show your **Home folder and your disks**
 
 **Look and feel**
-- Smooth shapes, lines and icons, fuller text, the app's own fonts
-- Smooth resizing: the window's picture stretches along while you drag, without gray or white areas; opens maximized
+- Smooth shapes, lines, icons and rounded corners, and the app's own fonts
+- Text measured, wrapped and shortened by the same rules as on Windows, so everything sits where it does there (compared with the app on Windows 11)
+- Smooth resizing: the window's picture stretches along while you drag, without gray or white areas; quick maximize and restore; opens maximized
 - A smallest window size, so icons and the preset name don't overlap; snapping to half the screen works
-- On GNOME, with the GNOME-frame Proton (step 4 below): a faster start, most of all on laptops with an NVIDIA card
+- On GNOME, with the GNOME-frame Proton (automatic without Steam, see Install for Steam): a faster start, most of all on laptops with an NVIDIA card
 - Dark menus and message boxes in your desktop's style, your desktop's font
 - On GNOME: GNOME's own window frame (optional)
 - Dragged blocks look as on Windows
@@ -55,13 +60,18 @@ It does **not** help with the original Helix, HX Stomp or HX Edit: those connect
 
 ## Install
 
-1. Install the **Helix Stadium app** (Windows version from Line 6) and run it once through Steam/Proton (add it as a "non-Steam game") or Wine.
+1. Download the **Helix Stadium App for Windows** from [Line 6](https://line6.com/software/) (you need to sign in with your free Line 6 account). Leave the file in your Downloads folder.
 2. Download **hxs-editor-linux-bridge.sh** from the [latest release](../../releases/latest) and run it in a terminal:
    ```
    bash ~/Downloads/hxs-editor-linux-bridge.sh
    ```
-3. Start the Helix Stadium app. **The first time**, open the *Devices* menu and connect to **"Helix Stadium"** once. After that it connects by itself.
-4. **On GNOME, for the native window frame:** restart Steam, then choose *Helix Stadium → Properties → Compatibility → "Proton 11.0 + GNOME frame (HXS)"*.
+   It finds Line 6's file, asks before it does anything, and downloads what runs the app: about 700 MB, plus 300 MB for Green Room.
+3. Start **Helix Stadium** from your apps menu. **The first time**, open the *Devices* menu and connect to **"Helix Stadium"** once. After that it connects by itself.
+
+**Already have the app in Steam or Wine?** Skip step 1: the installer finds it and sets it up there. For the native window frame on GNOME, restart Steam after the install, then choose *Helix Stadium → Properties → Compatibility → "Proton ... + GNOME frame (HXS)"*. To get a separate copy without Steam instead:
+```
+bash hxs-editor-linux-bridge.sh --install-app "Helix Stadium vX Installer.exe"
+```
 
 Check the state at any time:
 ```
@@ -95,22 +105,26 @@ Everything is installed for your user only. `--uninstall` removes all of it and 
 - Three DLLs in the Helix Stadium app folder / prefix, used only by the Helix app
 - Optional: Microsoft WebView2 for Green Room (downloaded from Microsoft)
 - Optional (asks for your password once): a USB access rule, only needed for USB-Update
+- Only on Ubuntu 24.04 without Steam (asks for your password once): a system rule that allows the app's sandbox, the same one newer Ubuntu versions already have
 - Look settings (menu colours, fonts, file-dialog sidebar, drive links) in the app's prefix only
-- On GNOME with Steam: a patched copy of the app's Proton for the native window frame
+- On GNOME: a patched copy of the app's Proton for the native window frame
+- Only when it installs the app for you: the app, a private copy of Proton (which is based on Wine; only this app uses it), umu-launcher and Valve's runtime, all in `~/.local/share/helix-stadium` (about 4 GB), and an entry in your apps menu. `--uninstall` asks separately whether to remove these too.
 
 ## Requirements
 
 - Linux (x86-64) with **NetworkManager** (default on Ubuntu, Fedora, Mint, Pop!_OS and most desktops)
-- Python 3.9+ (used by the installer), `ip` (iproute2), `curl`
-- Steam (normal or Flatpak) with Proton, or Wine. **Snap Steam isn't supported.**
+- Python 3.10+ (3.9 is enough with Steam or Wine), `ip` (iproute2), `curl`
+- About 5 GB of free disk space to install the app without Steam or Wine
+- Steam and Wine are optional. **Snap Steam isn't supported.**
 
 ## Known limits
 
 - Networks that block devices from seeing each other (some hotel or guest Wi-Fi) prevent Wi-Fi connections. Use the USB cable or a phone hotspot there.
-- **Firmware updates over USB-Update**: connecting and the "latest firmware" check work exactly as on Windows; an actual firmware update over this connection hasn't been run yet. Updating the normal way is unaffected.
+- **Firmware updates over USB-Update**: connecting and the "latest firmware" check work as on Windows (compared side by side); an actual firmware update over this connection hasn't been run yet. Updating the normal way is unaffected.
 - After plugging in the cable, the Helix needs about 40 seconds before it can be reached over USB.
 - Maximizing can still show one frame (about 0.1 s) that isn't drawn yet.
-- **Tested on:** Ubuntu with GNOME (Wayland), Proton 11.0 through normal Steam, Flatpak Steam and umu-launcher, Helix Stadium XL firmware 1.5, Helix Stadium app 1.5.0.37. Other setups should work; reports are welcome.
+- Letters have gray smoothing, not the coloured edges of Windows' ClearType, and shortened names ("...") can sit a few pixels differently.
+- **Tested on:** Ubuntu 26.04 with GNOME (Wayland), Proton 11.0 through normal Steam, Flatpak Steam and umu-launcher; without Steam or Wine on a clean Ubuntu 24.04; Helix Stadium XL firmware 1.5, Helix Stadium app 1.5.0.37. Other setups should work; reports are welcome.
 
 ## Help
 

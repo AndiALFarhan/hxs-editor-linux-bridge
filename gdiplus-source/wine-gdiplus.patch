@@ -1,8 +1,22 @@
 diff --git a/dlls/gdiplus/font.c b/dlls/gdiplus/font.c
-index 5daa910..1307e5f 100644
+index 5daa910..e1a7112 100644
 --- a/dlls/gdiplus/font.c
 +++ b/dlls/gdiplus/font.c
-@@ -718,6 +718,20 @@ GpStatus WINGDIPAPI GdipCreateFontFamilyFromName(GDIPCONST WCHAR *name,
+@@ -169,8 +169,11 @@ GpStatus WINGDIPAPI GdipCreateFont(GDIPCONST GpFontFamily *fontFamily,
+     if (stat != Ok) return stat;
+ 
+     lfw.lfHeight = -units_to_pixels(emSize, unit, fontFamily->dpi, FALSE);
+-    lfw.lfWeight = style & FontStyleBold ? FW_BOLD : FW_REGULAR;
+-    lfw.lfItalic = style & FontStyleItalic;
++    /* Windows draws every style of a private family with the font file that
++     * was added first: with "Inter Display" Bold added before Regular, also
++     * its regular style is bold. */
++    lfw.lfWeight = (style & FontStyleBold) || fontFamily->first_bold ? FW_BOLD : FW_REGULAR;
++    lfw.lfItalic = (style & FontStyleItalic) || fontFamily->first_italic;
+     lfw.lfUnderline = style & FontStyleUnderline;
+     lfw.lfStrikeOut = style & FontStyleStrikeout;
+     lfw.lfCharSet = DEFAULT_CHARSET;
+@@ -718,6 +721,20 @@ GpStatus WINGDIPAPI GdipCreateFontFamilyFromName(GDIPCONST WCHAR *name,
          if (status != Ok) return status;
      }
  
@@ -23,7 +37,7 @@ index 5daa910..1307e5f 100644
      status = FontFamilyNotFound;
  
      hdc = CreateCompatibleDC(0);
-@@ -1140,6 +1154,7 @@ GpStatus WINGDIPAPI GdipPrivateAddFontFile(GpFontCollection *collection, GDIPCON
+@@ -1140,6 +1157,7 @@ GpStatus WINGDIPAPI GdipPrivateAddFontFile(GpFontCollection *collection, GDIPCON
  
  #define TT_MAC_ID_SIMPLIFIED_CHINESE    25
  
@@ -31,7 +45,40 @@ index 5daa910..1307e5f 100644
  #define NAME_ID_FULL_FONT_NAME  4
  
  typedef struct {
-@@ -1488,7 +1503,11 @@ GpStatus WINGDIPAPI GdipPrivateAddMemoryFont(GpFontCollection* fontCollection,
+@@ -1473,6 +1491,32 @@ struct add_font_param
+ 
+ static INT CALLBACK add_font_proc(const LOGFONTW *lfw, const TEXTMETRICW *ntm, DWORD type, LPARAM lParam);
+ 
++/* Remember the style of the first font file of a private family. */
++static void note_first_file(GpFontCollection *collection, const WCHAR *name, const BYTE *mem, DWORD size)
++{
++    DWORD i, tables, offset;
++    WORD selection;
++
++    for (i = 0; i < collection->count; i++)
++        if (!wcsicmp(name, collection->FontFamilies[i]->FamilyName)) break;
++    if (i == collection->count || collection->FontFamilies[i]->installed ||
++        collection->FontFamilies[i]->first_known || size < 12)
++        return;
++    collection->FontFamilies[i]->first_known = TRUE;
++
++    tables = MAKEWORD(mem[5], mem[4]);
++    for (offset = 12; tables && offset + 16 <= size; offset += 16, tables--)
++    {
++        if (memcmp(mem + offset, "OS/2", 4)) continue;
++        offset = MAKELONG(MAKEWORD(mem[offset + 11], mem[offset + 10]), MAKEWORD(mem[offset + 9], mem[offset + 8]));
++        if (offset >= size || size - offset < 64) return;
++        selection = MAKEWORD(mem[offset + 63], mem[offset + 62]);
++        collection->FontFamilies[i]->first_italic = (selection & 0x01) != 0;
++        collection->FontFamilies[i]->first_bold = (selection & 0x20) != 0;
++        return;
++    }
++}
++
+ /*****************************************************************************
+  * GdipPrivateAddMemoryFont [GDIPLUS.@]
+  */
+@@ -1488,7 +1532,11 @@ GpStatus WINGDIPAPI GdipPrivateAddMemoryFont(GpFontCollection* fontCollection,
      if (!fontCollection || !memory || !length)
          return InvalidParameter;
  
@@ -44,11 +91,163 @@ index 5daa910..1307e5f 100644
      if (!name)
          return OutOfMemory;
  
+@@ -1515,6 +1563,7 @@ GpStatus WINGDIPAPI GdipPrivateAddMemoryFont(GpFontCollection* fontCollection,
+         param.is_system = FALSE;
+         if (!EnumFontFamiliesExW(param.hdc, &lfw, add_font_proc, (LPARAM)&param, 0))
+             ret = param.stat;
++        note_first_file(fontCollection, name, memory, length);
+ 
+         DeleteDC(param.hdc);
+     }
+@@ -1615,7 +1664,7 @@ static INT CALLBACK add_font_proc(const LOGFONTW *lfw, const TEXTMETRICW *ntm,
+         fonts->allocated = new_alloc_count;
+     }
+ 
+-    family = malloc(sizeof(*family));
++    family = calloc(1, sizeof(*family));
+     if (!family)
+     {
+         if (param->is_system)
+diff --git a/dlls/gdiplus/gdiplus_private.h b/dlls/gdiplus/gdiplus_private.h
+index cc5f823..a4e181f 100644
+--- a/dlls/gdiplus/gdiplus_private.h
++++ b/dlls/gdiplus/gdiplus_private.h
+@@ -609,6 +609,7 @@ struct GpFontFamily{
+     UINT16 em_height, ascent, descent, line_spacing; /* in font units */
+     int dpi;
+     BOOL installed;
++    BOOL first_known, first_bold, first_italic; /* private family: its first font file */
+     LONG ref;
+ };
+ 
+@@ -678,6 +679,8 @@ struct gdip_font_link_info {
+     struct list sections;
+ };
+ 
++struct exact_font;
++
+ struct gdip_format_string_info {
+     GpGraphics *graphics;
+     HDC hdc;
+@@ -691,6 +694,10 @@ struct gdip_format_string_info {
+     const RectF *bounds;
+     INT *underlined_indexes;
+     INT underlined_index_count;
++    BOOL several_lines;
++    const struct exact_font *exact;
++    REAL exact_em;
++    INT trimmed; /* characters left before the ellipsis, or -1 */
+     void *user_data;
+ };
+ 
+@@ -699,7 +706,8 @@ typedef GpStatus (*gdip_format_string_callback)(struct gdip_format_string_info *
+ GpStatus gdip_format_string(GpGraphics *graphics, HDC hdc,
+     GDIPCONST WCHAR *string, INT length, GDIPCONST GpFont *font,
+     GDIPCONST RectF *rect, GDIPCONST GpStringFormat *format, int ignore_empty_clip,
+-    gdip_format_string_callback callback, void *user_data);
++    gdip_format_string_callback callback, void *user_data,
++    const struct exact_font *exact, REAL exact_em, REAL line_height);
+ 
+ void get_log_fontW(const GpFont *, GpGraphics *, LOGFONTW *);
+ 
 diff --git a/dlls/gdiplus/graphics.c b/dlls/gdiplus/graphics.c
-index 79f26cd..f57fa14 100644
+index 79f26cd..867149d 100644
 --- a/dlls/gdiplus/graphics.c
 +++ b/dlls/gdiplus/graphics.c
-@@ -1217,6 +1217,165 @@ static ARGB resample_bitmap_pixel(GDIPCONST GpRect *src_rect, LPBYTE bits, UINT
+@@ -512,6 +512,56 @@ static GpStatus get_clip_hrgn(GpGraphics *graphics, HRGN *hrgn)
+ }
+ 
+ /* Draw ARGB data to the given graphics object */
++/* GdipBitmapGetPixel() and GdipBitmapSetPixel() for 32-bit pictures, without
++ * the calls and checks for every pixel (HXS). Same arithmetic. */
++static inline ARGB get_pixel_32bpp(ARGB c, BOOL premult)
++{
++    DWORD a = c >> 24, r = (c >> 16) & 0xff, g = (c >> 8) & 0xff, b = c & 0xff, q;
++
++    if (!premult || !a || a == 0xff) return c;
++    q = (255 << 15) / a;
++    r = r > a ? 0xff : (r * q) >> 15;
++    g = g > a ? 0xff : (g * q) >> 15;
++    b = b > a ? 0xff : (b * q) >> 15;
++    return (a << 24) | (r << 16) | (g << 8) | b;
++}
++
++static inline ARGB set_pixel_32bpp(ARGB c, BOOL premult)
++{
++    DWORD a = c >> 24;
++
++    if (!premult || a == 0xff) return c;
++    return (a << 24) | (((((c >> 16) & 0xff) * a + 127) / 255) << 16) |
++           (((((c >> 8) & 0xff) * a + 127) / 255) << 8) | (((c & 0xff) * a + 127) / 255);
++}
++
++static void alpha_blend_32bpp_pixels(GpBitmap *dst, INT dst_x, INT dst_y, const BYTE *src,
++    INT src_width, INT src_height, INT src_stride, BOOL copy, BOOL src_premult)
++{
++    BOOL premult = dst->format == PixelFormat32bppPARGB;
++    INT x, y, left = max(0, -dst_x), top = max(0, -dst_y);
++    INT right = min(src_width, (INT)dst->width - dst_x), bottom = min(src_height, (INT)dst->height - dst_y);
++
++    for (y = top; y < bottom; y++)
++    {
++        const ARGB *in = (const ARGB *)(src + src_stride * y);
++        ARGB *out = (ARGB *)(dst->bits + dst->stride * (dst_y + y)) + dst_x;
++
++        for (x = left; x < right; x++)
++        {
++            ARGB c = in[x];
++
++            if (copy) out[x] = (c >> 24) ? set_pixel_32bpp(c, premult) : 0;
++            else if (!(c >> 24)) continue;
++            else if ((c >> 24) == 0xff) out[x] = c;
++            else if (src_premult)
++                out[x] = set_pixel_32bpp(color_over_fgpremult(get_pixel_32bpp(out[x], premult), c), premult);
++            else
++                out[x] = set_pixel_32bpp(color_over(get_pixel_32bpp(out[x], premult), c), premult);
++        }
++    }
++}
++
+ static GpStatus alpha_blend_bmp_pixels(GpGraphics *graphics, INT dst_x, INT dst_y,
+     const BYTE *src, INT src_width, INT src_height, INT src_stride, const PixelFormat fmt)
+ {
+@@ -519,6 +569,13 @@ static GpStatus alpha_blend_bmp_pixels(GpGraphics *graphics, INT dst_x, INT dst_
+     INT x, y;
+     CompositingMode comp_mode = graphics->compmode;
+ 
++    if (dst_bitmap->format == PixelFormat32bppARGB || dst_bitmap->format == PixelFormat32bppPARGB)
++    {
++        alpha_blend_32bpp_pixels(dst_bitmap, dst_x, dst_y, src, src_width, src_height, src_stride,
++                                 comp_mode == CompositingModeSourceCopy, (fmt & PixelFormatPAlpha) != 0);
++        return Ok;
++    }
++
+     for (y=0; y<src_height; y++)
+     {
+         for (x=0; x<src_width; x++)
+@@ -793,8 +850,11 @@ static ARGB blend_line_gradient(GpLineGradient* brush, REAL position)
+         right_blendpos = brush->blendpos[i];
+         right_blendfac = brush->blendfac[i];
+         range = right_blendpos - left_blendpos;
+-        blendfac = (left_blendfac * (right_blendpos - position) +
+-                    right_blendfac * (position - left_blendpos)) / range;
++        if (range > 0.0f)
++            blendfac = (left_blendfac * (right_blendpos - position) +
++                        right_blendfac * (position - left_blendpos)) / range;
++        else /* two blend positions on the same spot */
++            blendfac = right_blendfac;
+     }
+ 
+     if (brush->pblendcount == 0)
+@@ -814,6 +874,7 @@ static ARGB blend_line_gradient(GpLineGradient* brush, REAL position)
+         left_blendcolor = brush->pblendcolor[i-1];
+         right_blendpos = brush->pblendpos[i];
+         right_blendcolor = brush->pblendcolor[i];
++        if (right_blendpos <= left_blendpos) return right_blendcolor;
+         blendfac = (blendfac - left_blendpos) / (right_blendpos - left_blendpos);
+         return blend_colors(left_blendcolor, right_blendcolor, blendfac);
+     }
+@@ -1217,6 +1278,288 @@ static ARGB resample_bitmap_pixel(GDIPCONST GpRect *src_rect, LPBYTE bits, UINT
      }
  }
  
@@ -211,10 +410,133 @@ index 79f26cd..f57fa14 100644
 +    return stat;
 +}
 +
++/* The app draws the same few hundred icons over and over (at every hover), each
++ * shrunk from a much larger picture. Remember the results. A result is found
++ * by everything it depends on, including a 128-bit checksum of the source
++ * pixels as they are now, so a changed picture is never confused with its old
++ * self. */
++struct shrink_key
++{
++    UINT64 sum[2];
++    GpRect src_rect, limit;
++    GpRectF area;
++    REAL x0, y0, dx, dy;
++    INT width, height, cubic, unused;
++};
++
++static struct shrink_entry
++{
++    struct shrink_key key;
++    ARGB *bits;
++    UINT used;
++} shrink_cache[512];
++static SIZE_T shrink_cache_size;
++static UINT shrink_cache_clock;
++#define SHRINK_CACHE_MAX (32 * 1024 * 1024)
++
++static CRITICAL_SECTION shrink_cache_cs;
++static CRITICAL_SECTION_DEBUG shrink_cache_cs_debug =
++{
++    0, 0, &shrink_cache_cs,
++    { &shrink_cache_cs_debug.ProcessLocksList, &shrink_cache_cs_debug.ProcessLocksList },
++      0, 0, { (DWORD_PTR)(__FILE__ ": shrink_cache_cs") }
++};
++static CRITICAL_SECTION shrink_cache_cs = { &shrink_cache_cs_debug, -1, 0, 0, 0, 0 };
++
++static void shrink_checksum(const ARGB *src, SIZE_T count, UINT64 sum[2])
++{
++    UINT64 a = 0x9e3779b97f4a7c15ull, b = 0xc2b2ae3d27d4eb4full, v;
++    SIZE_T i;
++
++    for (i = 0; i + 1 < count; i += 2)
++    {
++        v = src[i] | ((UINT64)src[i + 1] << 32);
++        a = (a ^ v) * 0x9fb21c651e98df25ull;
++        a ^= a >> 32;
++        b = (b + v) * 0xd6e8feb86659fd93ull;
++        b ^= b >> 29;
++    }
++    if (i < count)
++    {
++        a = (a ^ src[i]) * 0x9fb21c651e98df25ull;
++        b = (b + src[i]) * 0xd6e8feb86659fd93ull;
++    }
++    sum[0] = a ^ (a >> 31);
++    sum[1] = b ^ (b >> 33);
++}
++
++static GpStatus shrink_bitmap_cached(const ARGB *src, const GpRect *src_rect, const GpRect *limit,
++    const GpRectF *area, ARGB *dst, INT width, INT height, REAL x0, REAL y0, REAL dx, REAL dy, BOOL cubic)
++{
++    SIZE_T size = (SIZE_T)width * height * sizeof(ARGB);
++    struct shrink_entry *entry, *slot = NULL;
++    struct shrink_key key;
++    GpStatus stat;
++    ARGB *bits;
++    UINT i;
++
++    memset(&key, 0, sizeof(key));
++    shrink_checksum(src, (SIZE_T)src_rect->Width * src_rect->Height, key.sum);
++    key.src_rect = *src_rect;
++    key.limit = *limit;
++    key.area = *area;
++    key.x0 = x0; key.y0 = y0; key.dx = dx; key.dy = dy;
++    key.width = width; key.height = height; key.cubic = cubic;
++
++    EnterCriticalSection(&shrink_cache_cs);
++    for (i = 0; i < ARRAY_SIZE(shrink_cache); i++)
++    {
++        entry = &shrink_cache[i];
++        if (entry->bits && !memcmp(&entry->key, &key, sizeof(key)))
++        {
++            memcpy(dst, entry->bits, size);
++            entry->used = ++shrink_cache_clock;
++            LeaveCriticalSection(&shrink_cache_cs);
++            return Ok;
++        }
++    }
++    LeaveCriticalSection(&shrink_cache_cs);
++
++    stat = shrink_bitmap(src, src_rect, limit, area, dst, width, height, x0, y0, dx, dy, cubic);
++    if (stat != Ok || size > SHRINK_CACHE_MAX / 16 || !(bits = malloc(size))) return stat;
++    memcpy(bits, dst, size);
++
++    EnterCriticalSection(&shrink_cache_cs);
++    do                                      /* a free place, or the longest unused one */
++    {
++        slot = NULL;
++        for (i = 0; i < ARRAY_SIZE(shrink_cache); i++)
++        {
++            entry = &shrink_cache[i];
++            if (!entry->bits)
++            {
++                if (shrink_cache_size + size <= SHRINK_CACHE_MAX)
++                {
++                    slot = entry;
++                    break;
++                }
++            }
++            else if (!slot || (INT)(entry->used - slot->used) < 0) slot = entry;
++        }
++        if (slot->bits)
++        {
++            shrink_cache_size -= (SIZE_T)slot->key.width * slot->key.height * sizeof(ARGB);
++            free(slot->bits);
++            slot->bits = NULL;
++        }
++    } while (shrink_cache_size + size > SHRINK_CACHE_MAX);
++    slot->key = key;
++    slot->bits = bits;
++    slot->used = ++shrink_cache_clock;
++    shrink_cache_size += size;
++    LeaveCriticalSection(&shrink_cache_cs);
++    return Ok;
++}
++
  static REAL intersect_line_scanline(const GpPointF *p1, const GpPointF *p2, REAL y)
  {
      return (p1->X - p2->X) * (p2->Y - y) / (p2->Y - p1->Y) + p2->X;
-@@ -3389,6 +3548,8 @@ GpStatus WINGDIPAPI GdipDrawImagePointsRect(GpGraphics *graphics, GpImage *image
+@@ -3389,6 +3732,8 @@ GpStatus WINGDIPAPI GdipDrawImagePointsRect(GpGraphics *graphics, GpImage *image
                  REAL x_dx, x_dy, y_dx, y_dy;
                  ARGB *dst_color;
                  GpPointF src_pointf_row, src_pointf;
@@ -223,7 +545,7 @@ index 79f26cd..f57fa14 100644
  
                  m11 = (ptf[1].X - ptf[0].X) / srcwidth;
                  m12 = (ptf[1].Y - ptf[0].Y) / srcwidth;
-@@ -3428,7 +3589,30 @@ GpStatus WINGDIPAPI GdipDrawImagePointsRect(GpGraphics *graphics, GpImage *image
+@@ -3428,7 +3773,30 @@ GpStatus WINGDIPAPI GdipDrawImagePointsRect(GpGraphics *graphics, GpImage *image
                  src_pointf_row.Y = dst_to_src.matrix[5] +
                                     dst_area.left * x_dy + dst_area.top * y_dy;
  
@@ -240,7 +562,7 @@ index 79f26cd..f57fa14 100644
 +                    (fabsf(x_dx) > 1.01f || fabsf(y_dy) > 1.01f) &&
 +                    limit.Width > 0 && limit.Height > 0)
 +                {
-+                    stat = shrink_bitmap((ARGB *)src_data, &src_area, &limit, &area, dst_color,
++                    stat = shrink_bitmap_cached((ARGB *)src_data, &src_area, &limit, &area, dst_color,
 +                                         dst_area.right - dst_area.left, dst_area.bottom - dst_area.top,
 +                                         src_pointf_row.X, src_pointf_row.Y, x_dx, y_dy,
 +                                         interpolation == InterpolationModeHighQualityBicubic);
@@ -255,7 +577,133 @@ index 79f26cd..f57fa14 100644
                       y++, src_pointf_row.X += y_dx, src_pointf_row.Y += y_dy)
                  {
                      for (x = dst_area.left, src_pointf = src_pointf_row; x < dst_area.right;
-@@ -3774,6 +3958,163 @@ end:
+@@ -3472,8 +3840,11 @@ GpStatus WINGDIPAPI GdipDrawImagePointsRect(GpGraphics *graphics, GpImage *image
+             BYTE *temp_bits;
+             PixelFormat dst_format;
+             INT dib_stride;
+-
+-            src_hdc = CreateCompatibleDC(0);
++            RECT part, visible;     /* the part of the bitmap that is converted (HXS) */
++            INT draw_x = pti[0].x, draw_y = pti[0].y;
++            INT draw_width = pti[1].x - pti[0].x, draw_height = pti[2].y - pti[0].y;
++            INT from_x = srcx, from_y = srcy, from_width = srcwidth, from_height = srcheight;
++            BOOL nothing_visible = FALSE;
+ 
+             if (bitmap->format == PixelFormat16bppRGB555 ||
+                 bitmap->format == PixelFormat24bppRGB)
+@@ -3483,9 +3854,62 @@ GpStatus WINGDIPAPI GdipDrawImagePointsRect(GpGraphics *graphics, GpImage *image
+             else
+                 dst_format = PixelFormat32bppRGB;
+ 
++            gdi_dc_acquire(graphics, &dst_hdc);
++
++            save_state = SaveDC(dst_hdc);
++
++            stat = get_clip_hrgn(graphics, &hrgn);
++
++            if (stat == Ok)
++            {
++                ExtSelectClipRgn(dst_hdc, hrgn, RGN_COPY);
++                DeleteObject(hrgn);
++            }
++
++            gdi_transform_acquire(graphics);
++
++            /* Convert only what ends up on the screen: often the whole window's
++             * picture is drawn to update one button. Pixels map one to one here. */
++            SetRect(&part, 0, 0, bitmap->width, bitmap->height);
++            if (PIXELFORMATBPP(bitmap->format) >= 8 && draw_width == from_width && draw_height == from_height &&
++                draw_width > 0 && draw_height > 0 && from_x == srcx && from_y == srcy &&
++                (GetObjectType(dst_hdc) == OBJ_DC || GetObjectType(dst_hdc) == OBJ_MEMDC))
++            {
++                INT found = GetClipBox(dst_hdc, &visible);
++
++                if (found == NULLREGION) nothing_visible = TRUE;
++                else if (found != ERROR)
++                {
++                    RECT area;
++
++                    SetRect(&area, draw_x, draw_y, draw_x + draw_width, draw_y + draw_height);
++                    if (!IntersectRect(&area, &area, &visible)) nothing_visible = TRUE;
++                    else
++                    {
++                        SetRect(&part, from_x + area.left - draw_x, from_y + area.top - draw_y,
++                                from_x + area.right - draw_x, from_y + area.bottom - draw_y);
++                        draw_x = area.left;
++                        draw_y = area.top;
++                        draw_width = from_width = area.right - area.left;
++                        draw_height = from_height = area.bottom - area.top;
++                        from_x = from_y = 0;
++                    }
++                }
++            }
++
++            if (nothing_visible)
++            {
++                gdi_transform_release(graphics);
++                RestoreDC(dst_hdc, save_state);
++                gdi_dc_release(graphics, dst_hdc);
++                return Ok;
++            }
++
++            src_hdc = CreateCompatibleDC(0);
++
+             bih.biSize = sizeof(BITMAPINFOHEADER);
+-            bih.biWidth = bitmap->width;
+-            bih.biHeight = -bitmap->height;
++            bih.biWidth = part.right - part.left;
++            bih.biHeight = part.top - part.bottom;
+             bih.biPlanes = 1;
+             bih.biBitCount = PIXELFORMATBPP(dst_format);
+             bih.biCompression = BI_RGB;
+@@ -3498,38 +3922,25 @@ GpStatus WINGDIPAPI GdipDrawImagePointsRect(GpGraphics *graphics, GpImage *image
+             hbitmap = CreateDIBSection(src_hdc, (BITMAPINFO*)&bih, DIB_RGB_COLORS,
+                 (void**)&temp_bits, NULL, 0);
+ 
+-            dib_stride = ((bitmap->width * PIXELFORMATBPP(dst_format) + 31) / 8) & ~3;
++            dib_stride = (((part.right - part.left) * PIXELFORMATBPP(dst_format) + 31) / 8) & ~3;
+ 
+-            convert_pixels(bitmap->width, bitmap->height,
++            convert_pixels(part.right - part.left, part.bottom - part.top,
+                 dib_stride, temp_bits, dst_format, bitmap->image.palette,
+-                bitmap->stride, bitmap->bits, bitmap->format,
++                bitmap->stride, bitmap->bits + bitmap->stride * part.top +
++                part.left * PIXELFORMATBPP(bitmap->format) / 8, bitmap->format,
+                 bitmap->image.palette);
+ 
+             old_hbm = SelectObject(src_hdc, hbitmap);
+ 
+-            gdi_dc_acquire(graphics, &dst_hdc);
+-
+-            save_state = SaveDC(dst_hdc);
+-
+-            stat = get_clip_hrgn(graphics, &hrgn);
+-
+-            if (stat == Ok)
+-            {
+-                ExtSelectClipRgn(dst_hdc, hrgn, RGN_COPY);
+-                DeleteObject(hrgn);
+-            }
+-
+-            gdi_transform_acquire(graphics);
+-
+             if (bitmap->image.flags & ImageFlagsHasAlpha)
+             {
+-                gdi_alpha_blend(graphics, pti[0].x, pti[0].y, pti[1].x - pti[0].x, pti[2].y - pti[0].y,
+-                                src_hdc, srcx, srcy, srcwidth, srcheight);
++                gdi_alpha_blend(graphics, draw_x, draw_y, draw_width, draw_height,
++                                src_hdc, from_x, from_y, from_width, from_height);
+             }
+             else
+             {
+-                StretchBlt(dst_hdc, pti[0].x, pti[0].y, pti[1].x-pti[0].x, pti[2].y-pti[0].y,
+-                    src_hdc, srcx, srcy, srcwidth, srcheight, SRCCOPY);
++                StretchBlt(dst_hdc, draw_x, draw_y, draw_width, draw_height,
++                    src_hdc, from_x, from_y, from_width, from_height, SRCCOPY);
+             }
+ 
+             gdi_transform_release(graphics);
+@@ -3774,6 +4185,163 @@ end:
      return retval;
  }
  
@@ -419,7 +867,7 @@ index 79f26cd..f57fa14 100644
  static GpStatus SOFTWARE_GdipDrawThinPath(GpGraphics *graphics, GpPen *pen, GpPath *path)
  {
      GpStatus stat;
-@@ -4163,14 +4504,36 @@ static GpStatus SOFTWARE_GdipDrawPath(GpGraphics *graphics, GpPen *pen, GpPath *
+@@ -4163,14 +4731,36 @@ static GpStatus SOFTWARE_GdipDrawPath(GpGraphics *graphics, GpPen *pen, GpPath *
      GpPath *wide_path;
      GpMatrix *transform=NULL;
      REAL flatness=1.0;
@@ -458,7 +906,7 @@ index 79f26cd..f57fa14 100644
      {
          GpPointF points[3] = {{0,0}, {1,0}, {0,1}};
  
-@@ -4195,6 +4558,28 @@ static GpStatus SOFTWARE_GdipDrawPath(GpGraphics *graphics, GpPen *pen, GpPath *
+@@ -4195,6 +4785,28 @@ static GpStatus SOFTWARE_GdipDrawPath(GpGraphics *graphics, GpPen *pen, GpPath *
      if (stat != Ok)
          return stat;
  
@@ -487,7 +935,7 @@ index 79f26cd..f57fa14 100644
      if (pen->unit == UnitPixel)
      {
          /* We have to transform this to device coordinates to get the widths right. */
-@@ -4261,7 +4646,8 @@ GpStatus WINGDIPAPI GdipDrawPath(GpGraphics *graphics, GpPen *pen, GpPath *path)
+@@ -4261,7 +4873,8 @@ GpStatus WINGDIPAPI GdipDrawPath(GpGraphics *graphics, GpPen *pen, GpPath *path)
  
      if (is_metafile_graphics(graphics))
          retval = METAFILE_DrawPath((GpMetafile*)graphics->image, pen, path);
@@ -497,7 +945,7 @@ index 79f26cd..f57fa14 100644
          retval = SOFTWARE_GdipDrawPath(graphics, pen, path);
      else
          retval = GDI32_GdipDrawPath(graphics, pen, path);
-@@ -4613,7 +4999,10 @@ GpStatus WINGDIPAPI GdipFillPath(GpGraphics *graphics, GpBrush *brush, GpPath *p
+@@ -4613,7 +5226,10 @@ GpStatus WINGDIPAPI GdipFillPath(GpGraphics *graphics, GpBrush *brush, GpPath *p
      if (is_metafile_graphics(graphics))
          return METAFILE_FillPath((GpMetafile*)graphics->image, brush, path);
  
@@ -509,7 +957,540 @@ index 79f26cd..f57fa14 100644
          stat = GDI32_GdipFillPath(graphics, brush, path);
  
      if (stat == NotImplemented)
-@@ -7905,6 +8294,13 @@ static GpStatus SOFTWARE_GdipDrawDriverString(GpGraphics *graphics, GDIPCONST UI
+@@ -5682,15 +6298,165 @@ static void release_font_link_info(struct gdip_font_link_info *font_link_info)
+     }
+ }
+ 
++/* Windows measures text with the unhinted advance widths of the font, spread by
++ * 3% in every format but the typographic one, and it breaks and trims lines by
++ * the same widths. The advances are kept per font, for the characters most text
++ * is made of; text with anything else is measured with GDI as before. */
++#define EXACT_LATIN 0x250
++#define EXACT_PUNCT 0x70 /* from U+2000 */
++
++struct exact_font
++{
++    struct list entry;
++    WCHAR face[LF_FACESIZE];
++    LONG weight;
++    BYTE italic;
++    UINT16 em_height;
++    REAL advance[EXACT_LATIN + EXACT_PUNCT]; /* in ems, -1 without a glyph */
++};
++
++static struct list exact_fonts = LIST_INIT(exact_fonts);
++static SRWLOCK exact_fonts_lock = SRWLOCK_INIT;
++
++static const struct exact_font *get_exact_font(const GpFont *font)
++{
++    struct exact_font *exact;
++    WCHAR chars[EXACT_LATIN + EXACT_PUNCT];
++    WORD glyphs[EXACT_LATIN + EXACT_PUNCT];
++    INT widths[EXACT_LATIN + EXACT_PUNCT];
++    LONG weight = font->otm.otmTextMetrics.tmWeight;
++    BYTE italic = font->otm.otmTextMetrics.tmItalic ? 1 : 0;
++    LOGFONTW lf = { 0 };
++    HFONT hfont, old;
++    HDC hdc;
++    BOOL ok;
++    int i;
++
++    if (!font->family->em_height) return NULL;
++
++    AcquireSRWLockExclusive(&exact_fonts_lock);
++
++    LIST_FOR_EACH_ENTRY(exact, &exact_fonts, struct exact_font, entry)
++    {
++        if (exact->weight == weight && exact->italic == italic &&
++            exact->em_height == font->family->em_height && !wcscmp(exact->face, font->family->FamilyName))
++        {
++            ReleaseSRWLockExclusive(&exact_fonts_lock);
++            return exact;
++        }
++    }
++
++    if ((exact = calloc(1, sizeof(*exact))))
++    {
++        for (i = 0; i < ARRAY_SIZE(chars); i++)
++            chars[i] = i < EXACT_LATIN ? i : 0x2000 + i - EXACT_LATIN;
++
++        lf.lfHeight = -font->family->em_height;
++        lf.lfWeight = weight;
++        lf.lfItalic = italic;
++        lf.lfCharSet = font->otm.otmTextMetrics.tmCharSet;
++        lstrcpyW(lf.lfFaceName, font->family->FamilyName);
++
++        hdc = CreateCompatibleDC(0);
++        hfont = CreateFontIndirectW(&lf);
++        old = SelectObject(hdc, hfont);
++        ok = GetGlyphIndicesW(hdc, chars, ARRAY_SIZE(chars), glyphs, GGI_MARK_NONEXISTING_GLYPHS) != GDI_ERROR &&
++             GetCharWidthI(hdc, 0, ARRAY_SIZE(chars), glyphs, widths);
++        SelectObject(hdc, old);
++        DeleteObject(hfont);
++        DeleteDC(hdc);
++
++        if (ok)
++        {
++            for (i = 0; i < ARRAY_SIZE(chars); i++)
++                exact->advance[i] = glyphs[i] == 0xffff ? -1.0 : (REAL)widths[i] / font->family->em_height;
++            lstrcpyW(exact->face, font->family->FamilyName);
++            exact->weight = weight;
++            exact->italic = italic;
++            exact->em_height = font->family->em_height;
++            list_add_head(&exact_fonts, &exact->entry);
++        }
++        else
++        {
++            free(exact);
++            exact = NULL;
++        }
++    }
++
++    ReleaseSRWLockExclusive(&exact_fonts_lock);
++    return exact;
++}
++
++static REAL exact_advance(const struct exact_font *exact, WCHAR c)
++{
++    if (c == '\r' || c == '\n') return 0.0;
++    if (c < 0x20) return -1.0;
++    if (c < EXACT_LATIN) return exact->advance[c];
++    if (c >= 0x2000 && c < 0x2000 + EXACT_PUNCT) return exact->advance[EXACT_LATIN + c - 0x2000];
++    return -1.0;
++}
++
++/* The exact advances of a font for this text, or NULL when it can't be used. */
++static const struct exact_font *exact_font_for_text(const GpFont *font, const WCHAR *string, INT length)
++{
++    const struct exact_font *exact = get_exact_font(font);
++    INT i;
++
++    if (!exact) return NULL;
++    if (length == -1) length = lstrlenW(string);
++    for (i = 0; i < length; i++)
++        if (string[i] != '\t' && exact_advance(exact, string[i]) < 0.0) return NULL;
++
++    return exact;
++}
++
++/* Drawn at a whole size, Windows rounds an advance up from 30/64 of a pixel on,
++ * GDI here from 32/64 on: how much wider Windows draws this character. */
++static INT exact_drawn_extra(const struct exact_font *exact, WCHAR c, INT ppem, INT drawn)
++{
++    REAL advance = exact_advance(exact, c);
++    INT fixed;
++
++    if (advance <= 0.0) return 0;
++    fixed = floorf(advance * ppem * 64.0f + 0.5f);
++    return drawn == fixed >> 6 && (fixed & 63) >= 30;
++}
++
++static REAL exact_width(const struct exact_font *exact, REAL em, const WCHAR *string, INT length)
++{
++    REAL width = 0.0;
++    INT i;
++
++    while (length > 0 && string[length - 1] == ' ') length--;
++    for (i = 0; i < length; i++) width += exact_advance(exact, string[i]);
++    return width * em;
++}
++
++/* How many characters fit in this width, counting the spaces after them. */
++static INT exact_fit(const struct exact_font *exact, REAL em, const WCHAR *string, INT length, REAL max_width)
++{
++    REAL width = 0.0;
++    INT i;
++
++    for (i = 0; i < length; i++)
++    {
++        width += exact_advance(exact, string[i]) * em;
++        if (string[i] != ' ' && width > max_width) break;
++    }
++    return i;
++}
++
+ GpStatus gdip_format_string(GpGraphics *graphics, HDC hdc,
+     GDIPCONST WCHAR *string, INT length, GDIPCONST GpFont *font,
+     GDIPCONST RectF *rect, GDIPCONST GpStringFormat *format, int ignore_empty_clip,
+-    gdip_format_string_callback callback, void *user_data)
++    gdip_format_string_callback callback, void *user_data,
++    const struct exact_font *exact, REAL exact_em, REAL line_height)
+ {
+     WCHAR* stringdup;
+-    int sum = 0, height = 0, fit, fitcpy, i, j, lret, nwidth,
++    int sum = 0, fit, fitcpy, i, j, lret, nwidth,
+         nheight, lineend, lineno = 0;
+     RectF bounds;
++    REAL height = 0.0, line_width;
+     StringAlignment halign;
+     GpStatus stat = Ok;
+     SIZE size;
+@@ -5706,10 +6472,13 @@ GpStatus gdip_format_string(GpGraphics *graphics, HDC hdc,
+     info.rect = rect;
+     info.bounds = &bounds;
+     info.user_data = user_data;
++    info.trimmed = -1;
++    info.exact = exact;
++    info.exact_em = exact_em;
+ 
+     if(length == -1) length = lstrlenW(string);
+ 
+-    stringdup = calloc(length + 1, sizeof(WCHAR));
++    stringdup = calloc(length + 2, sizeof(WCHAR));
+     if(!stringdup) return OutOfMemory;
+ 
+     info.string = stringdup;
+@@ -5774,10 +6543,32 @@ GpStatus gdip_format_string(GpGraphics *graphics, HDC hdc,
+ 
+     halign = format->align;
+ 
+-    generate_font_link_info(&info, length, font);
++    if (exact && format->trimming == StringTrimmingEllipsisCharacter &&
++        (format->attr & StringFormatFlagsNoWrap) && !hotkeyprefix_count &&
++        rect->Width >= 0.5 && exact_advance(exact, 0x2026) >= 0.0 &&
++        !wcschr(stringdup, '\n') && exact_width(exact, exact_em, stringdup, length) > rect->Width)
++    {
++        REAL room = rect->Width - exact_advance(exact, 0x2026) * exact_em;
++
++        info.trimmed = fit = exact_fit(exact, exact_em, stringdup, length, room);
++        while (fit > 0 && stringdup[fit - 1] == ' ') fit--;
++        stringdup[fit] = 0x2026;
++        stringdup[fit + 1] = 0;
++        length = fit + 1;
++    }
++
++    /* Measuring needs no device context with the exact widths. */
++    if (hdc) generate_font_link_info(&info, length, font);
+ 
+     while(sum < length){
+-        font_link_get_text_extent_point(&info, sum, length - sum, nwidth, &fit, &size);
++        if (exact)
++        {
++            fit = length - sum;
++            if (rect->Width >= 0.5 && info.trimmed < 0)
++                fit = exact_fit(exact, exact_em, stringdup + sum, length - sum, rect->Width);
++        }
++        else
++            font_link_get_text_extent_point(&info, sum, length - sum, nwidth, &fit, &size);
+         fitcpy = fit;
+ 
+         if(fit == 0)
+@@ -5818,25 +6609,39 @@ GpStatus gdip_format_string(GpGraphics *graphics, HDC hdc,
+                     }
+                 }
+             lineend = fit;
+-            while(*(stringdup + sum + lineend - 1) == ' ' ||
+-                  *(stringdup + sum + lineend - 1) == '\t')
++            while(lineend > 0 && (*(stringdup + sum + lineend - 1) == ' ' ||
++                  *(stringdup + sum + lineend - 1) == '\t'))
+                 lineend--;
+         }
+         else
+             lineend = fit;
+ 
+-        font_link_get_text_extent_point(&info, sum, lineend, nwidth, &j, &size);
++        if (exact && (!hdc || halign == StringAlignmentNear))
++            line_width = exact_width(exact, exact_em, stringdup + sum, lineend);
++        else if (exact)
++        {
++            /* Aligned text is placed by the width it is drawn with. */
++            for (j = lineend; j > 0 && stringdup[sum + j - 1] == ' '; j--) ;
++            font_link_get_text_extent_point(&info, sum, j, INT_MAX, NULL, &size);
++            line_width = size.cx;
++        }
++        else
++        {
++            font_link_get_text_extent_point(&info, sum, lineend, nwidth, &j, &size);
++            line_width = size.cx;
++            line_height = size.cy;
++        }
+ 
+-        bounds.Width = size.cx;
++        bounds.Width = line_width;
+ 
+-        if(height + size.cy > nheight)
++        if(height + line_height > nheight)
+         {
+             if (format->attr & StringFormatFlagsLineLimit)
+                 break;
+             bounds.Height = nheight - height;
+         }
+         else
+-            bounds.Height = size.cy;
++            bounds.Height = line_height;
+ 
+         bounds.Y = rect->Y + height;
+ 
+@@ -5861,6 +6666,7 @@ GpStatus gdip_format_string(GpGraphics *graphics, HDC hdc,
+         info.index = sum;
+         info.length = lineend;
+         info.lineno = lineno;
++        info.several_lines = lineno || sum + max(fit, lineend) < length;
+         info.underlined_indexes = &hotkeyprefix_offsets[hotkeyprefix_pos];
+         info.underlined_index_count = hotkeyprefix_end_pos-hotkeyprefix_pos;
+ 
+@@ -5872,13 +6678,13 @@ GpStatus gdip_format_string(GpGraphics *graphics, HDC hdc,
+ 
+         if (unixstyle_newline)
+         {
+-            height += size.cy;
++            height += line_height;
+             lineno++;
+             sum += fit + (lret < fitcpy ? 1 : 0);
+         }
+         else
+         {
+-            height += size.cy;
++            height += line_height;
+             lineno++;
+             sum += fit + (lret < fitcpy ? 2 : 0);
+         }
+@@ -5893,7 +6699,7 @@ GpStatus gdip_format_string(GpGraphics *graphics, HDC hdc,
+             break;
+     }
+ 
+-    release_font_link_info(&info.font_link_info);
++    if (hdc) release_font_link_info(&info.font_link_info);
+     free(stringdup);
+     free(hotkeyprefix_offsets);
+ 
+@@ -6032,7 +6838,7 @@ GpStatus WINGDIPAPI GdipMeasureCharacterRanges(GpGraphics* graphics,
+     gdi_transform_acquire(graphics);
+ 
+     stat = gdip_format_string(graphics, hdc, string, length, font, &scaled_rect, stringFormat,
+-        (stringFormat->attr & StringFormatFlagsNoClip) != 0, measure_ranges_callback, &args);
++        (stringFormat->attr & StringFormatFlagsNoClip) != 0, measure_ranges_callback, &args, NULL, 0.0, 0.0);
+ 
+     gdi_transform_release(graphics);
+ 
+@@ -6070,7 +6876,7 @@ static GpStatus measure_string_callback(struct gdip_format_string_info *info)
+         bounds->Height = new_height;
+ 
+     if (args->codepointsfitted)
+-        *args->codepointsfitted = info->index + info->length;
++        *args->codepointsfitted = info->trimmed >= 0 ? info->trimmed : info->index + info->length;
+ 
+     if (args->linesfilled)
+         (*args->linesfilled)++;
+@@ -6104,7 +6910,8 @@ GpStatus WINGDIPAPI GdipMeasureString(GpGraphics *graphics,
+     struct measure_string_args args;
+     HDC temp_hdc=NULL, hdc;
+     RectF scaled_rect;
+-    REAL margin_x;
++    REAL margin_x, em;
++    const struct exact_font *exact;
+     INT lines, glyphs;
+ 
+     TRACE("(%p, %s, %i, %p, %s, %p, %p, %p, %p)\n", graphics,
+@@ -6123,7 +6930,11 @@ GpStatus WINGDIPAPI GdipMeasureString(GpGraphics *graphics,
+             string = L" ";
+     }
+ 
+-    if(!has_gdi_dc(graphics))
++    exact = exact_font_for_text(font, string, length);
++
++    if (exact)
++        hdc = NULL;
++    else if(!has_gdi_dc(graphics))
+     {
+         hdc = temp_hdc = CreateCompatibleDC(0);
+         if (!temp_hdc) return OutOfMemory;
+@@ -6142,8 +6953,8 @@ GpStatus WINGDIPAPI GdipMeasureString(GpGraphics *graphics,
+         TRACE("may be ignoring some format flags: attr %x\n", format->attr);
+ 
+     transform_properties(graphics, NULL, TRUE, &args.rel_width, &args.rel_height, NULL);
+-    margin_x = (format && format->generic_typographic) ? 0.0 : font->emSize / 6.0;
+-    margin_x *= units_scale(font->unit, graphics->unit, graphics->xres, graphics->printer_display);
++    em = font->emSize * units_scale(font->unit, graphics->unit, graphics->xres, graphics->printer_display);
++    margin_x = (format && format->generic_typographic) ? 0.0 : em / 6.0;
+ 
+     scaled_rect.X = (rect->X + margin_x) * args.rel_width;
+     scaled_rect.Y = rect->Y * args.rel_height;
+@@ -6159,9 +6970,6 @@ GpStatus WINGDIPAPI GdipMeasureString(GpGraphics *graphics,
+     if (scaled_rect.Width >= 1 << 23) scaled_rect.Width = 1 << 23;
+     if (scaled_rect.Height >= 1 << 23) scaled_rect.Height = 1 << 23;
+ 
+-    get_font_hfont(graphics, font, format, &gdifont, NULL, NULL);
+-    oldfont = SelectObject(hdc, gdifont);
+-
+     set_rect(bounds, rect->X, rect->Y, 0.0f, 0.0f);
+ 
+     args.bounds = bounds;
+@@ -6169,25 +6977,44 @@ GpStatus WINGDIPAPI GdipMeasureString(GpGraphics *graphics,
+     args.linesfilled = &lines;
+     lines = glyphs = 0;
+ 
+-    gdi_transform_acquire(graphics);
++    if (exact)
++    {
++        gdip_format_string(graphics, NULL, string, length, font, &scaled_rect, format, TRUE,
++            measure_string_callback, &args, exact, em * args.rel_width * (margin_x ? 1.03 : 1.0),
++            em * args.rel_height * font->family->line_spacing / font->family->em_height);
++    }
++    else
++    {
++        get_font_hfont(graphics, font, format, &gdifont, NULL, NULL);
++        oldfont = SelectObject(hdc, gdifont);
++        gdi_transform_acquire(graphics);
+ 
+-    gdip_format_string(graphics, hdc, string, length, font, &scaled_rect, format, TRUE,
+-        measure_string_callback, &args);
++        gdip_format_string(graphics, hdc, string, length, font, &scaled_rect, format, TRUE,
++            measure_string_callback, &args, NULL, 0.0, 0.0);
+ 
+-    gdi_transform_release(graphics);
++        gdi_transform_release(graphics);
++        SelectObject(hdc, oldfont);
++        DeleteObject(gdifont);
++    }
+ 
+     if (linesfilled) *linesfilled = lines;
+     if (codepointsfitted) *codepointsfitted = glyphs;
+ 
+     if (lines)
++    {
+         bounds->Width += margin_x * 2.0;
+-
+-    SelectObject(hdc, oldfont);
+-    DeleteObject(gdifont);
++        if (exact && margin_x)
++        {
++            bounds->Height += em / 8.0;
++            if (rect->Height > 0.0 && bounds->Height > rect->Height) bounds->Height = rect->Height;
++        }
++    }
++    else if (exact && !string[0])
++        set_rect(bounds, 0.0, 0.0, 0.0, 0.0);
+ end:
+     if (temp_hdc)
+         DeleteDC(temp_hdc);
+-    else
++    else if (hdc)
+         gdi_dc_release(graphics, hdc);
+ 
+     return Ok;
+@@ -6195,14 +7022,54 @@ end:
+ 
+ struct draw_string_args {
+     GDIPCONST GpBrush *brush;
+-    REAL x, y, rel_width, rel_height, ascent;
++    REAL x, y, rel_width, rel_height, ascent, exact_ascent;
+ };
+ 
++/* Windows draws the fitted letters as long as that makes a line at most one em
++ * narrower than its exact width. The pixels missing beyond that are spread over
++ * the spaces, or put between the last letters when there are none. Returns the
++ * positions of the letters, or NULL when nothing needs to be spread. */
++static PointF *spread_line(struct gdip_format_string_info *info, REAL rel_width, const PointF *start)
++{
++    const WCHAR *string = info->string + info->index;
++    INT length = info->length, ppem, drawn = 0, extra, spaces = 0, space = 0, added = 0, x = 0, i;
++    PointF *positions;
++    REAL advance;
++
++    while (length > 0 && string[length - 1] == ' ') length--;
++    if (!info->exact || info->trimmed >= 0 || length < 2) return NULL;
++    ppem = gdip_round(info->font_link_info.base_font->emSize * rel_width);
++    if (info->font_link_info.base_font->unit != UnitPixel || ppem <= 0) return NULL;
++
++    for (i = 0; i < length; i++)
++    {
++        advance = exact_advance(info->exact, string[i]) * ppem;
++        drawn += (INT)floorf(advance + 0.5f) + exact_drawn_extra(info->exact, string[i], ppem, floorf(advance + 0.5f));
++        if (string[i] == ' ') spaces++;
++    }
++
++    extra = floorf(exact_width(info->exact, info->exact_em, string, length) - drawn - ppem + 0.5f);
++    if (extra <= 0 || !(positions = malloc(info->length * sizeof(*positions)))) return NULL;
++
++    for (i = 0; i < info->length; i++)
++    {
++        if (!spaces && i && i >= length - extra) added++;
++        positions[i].X = start->X + (x + added) / rel_width;
++        positions[i].Y = start->Y;
++        advance = exact_advance(info->exact, string[i]) * ppem;
++        x += (INT)floorf(advance + 0.5f) + exact_drawn_extra(info->exact, string[i], ppem, floorf(advance + 0.5f));
++        if (string[i] == ' ' && space < spaces)
++            added = (2 * ++space * extra + spaces - 1) / (2 * spaces);
++    }
++
++    return positions;
++}
++
+ static GpStatus draw_string_callback(struct gdip_format_string_info *info)
+ {
+     struct draw_string_args *args = info->user_data;
+     int i = info->index;
+-    PointF position;
++    PointF position, *positions;
+     SIZE size;
+     DWORD to_draw_length;
+     struct gdip_font_link_section *section;
+@@ -6210,8 +7077,19 @@ static GpStatus draw_string_callback(struct gdip_format_string_info *info)
+ 
+     position.X = args->x + info->bounds->X / args->rel_width;
+     position.Y = args->y + info->bounds->Y / args->rel_height + args->ascent;
++    /* Windows rounds the exact baseline of a shortened line, and of each line
++     * of a text with several. */
++    if ((info->several_lines || info->trimmed >= 0) && args->exact_ascent)
++        position.Y = args->y + info->bounds->Y / args->rel_height + args->exact_ascent;
+ 
+-    LIST_FOR_EACH_ENTRY(section, &info->font_link_info.sections, struct gdip_font_link_section, entry)
++    if ((positions = spread_line(info, args->rel_width, &position)))
++    {
++        stat = draw_driver_string(info->graphics, &info->string[i], info->length,
++            info->font_link_info.base_font, info->format, args->brush, positions,
++            DriverStringOptionsCmapLookup, NULL);
++        free(positions);
++    }
++    else LIST_FOR_EACH_ENTRY(section, &info->font_link_info.sections, struct gdip_font_link_section, entry)
+     {
+         if (i >= section->end) continue;
+ 
+@@ -6266,7 +7144,8 @@ GpStatus WINGDIPAPI GdipDrawString(GpGraphics *graphics, GDIPCONST WCHAR *string
+     HFONT gdifont;
+     GpPointF rectcpy[4];
+     POINT corners[4];
+-    REAL rel_width, rel_height, margin_x;
++    REAL rel_width, rel_height, margin_x, em;
++    const struct exact_font *exact;
+     INT save_state, format_flags = 0;
+     REAL offsety = 0.0;
+     struct draw_string_args args;
+@@ -6326,8 +7205,8 @@ GpStatus WINGDIPAPI GdipDrawString(GpGraphics *graphics, GDIPCONST WCHAR *string
+     gdip_transform_points(graphics, WineCoordinateSpaceGdiDevice, CoordinateSpaceWorld, rectcpy, 4);
+     round_points(corners, rectcpy, 4);
+ 
+-    margin_x = (format && format->generic_typographic) ? 0.0 : font->emSize / 6.0;
+-    margin_x *= units_scale(font->unit, graphics->unit, graphics->xres, graphics->printer_display);
++    em = font->emSize * units_scale(font->unit, graphics->unit, graphics->xres, graphics->printer_display);
++    margin_x = (format && format->generic_typographic) ? 0.0 : em / 6.0;
+ 
+     scaled_rect.X = margin_x * rel_width;
+     scaled_rect.Y = 0.0;
+@@ -6368,8 +7247,11 @@ GpStatus WINGDIPAPI GdipDrawString(GpGraphics *graphics, GDIPCONST WCHAR *string
+     GetTextMetricsW(hdc, &textmetric);
+     args.ascent = textmetric.tmAscent / rel_height;
+ 
++    exact = exact_font_for_text(font, string, length);
++    args.exact_ascent = exact ? em * font->family->ascent / font->family->em_height : 0.0;
+     gdip_format_string(graphics, hdc, string, length, font, &scaled_rect, format, TRUE,
+-        draw_string_callback, &args);
++        draw_string_callback, &args, exact, em * rel_width * (margin_x ? 1.03 : 1.0),
++        em * rel_height * font->family->line_spacing / font->family->em_height);
+ 
+     gdi_transform_release(graphics);
+ 
+@@ -7886,6 +8768,8 @@ static GpStatus SOFTWARE_GdipDrawDriverString(GpGraphics *graphics, GDIPCONST UI
+     PointF *real_positions, real_position;
+     POINT *pti;
+     HFONT hfont;
++    LOGFONTW lfw;
++    const struct exact_font *exact = NULL;
+     HDC hdc;
+     int min_x=INT_MAX, min_y=INT_MAX, max_x=INT_MIN, max_y=INT_MIN, i, x, y;
+     DWORD max_glyphsize=0;
+@@ -7905,6 +8789,13 @@ static GpStatus SOFTWARE_GdipDrawDriverString(GpGraphics *graphics, GDIPCONST UI
      if (!(flags & DriverStringOptionsCmapLookup))
          ggo_flags |= GGO_GLYPH_INDEX;
  
@@ -523,16 +1504,36 @@ index 79f26cd..f57fa14 100644
      if (flags & unsupported_flags)
          FIXME("Ignoring flags %x\n", flags & unsupported_flags);
  
-@@ -8061,6 +8457,18 @@ static GpStatus SOFTWARE_GdipDrawDriverString(GpGraphics *graphics, GDIPCONST UI
+@@ -7936,7 +8827,9 @@ static GpStatus SOFTWARE_GdipDrawDriverString(GpGraphics *graphics, GDIPCONST UI
+         free(real_positions);
+     }
+ 
+-    get_font_hfont(graphics, font, format, &hfont, NULL, matrix);
++    get_font_hfont(graphics, font, format, &hfont, &lfw, matrix);
++    if ((flags & DriverStringOptionsCmapLookup) && !lfw.lfEscapement)
++        exact = exact_font_for_text(font, text, length);
+ 
+     hdc = CreateCompatibleDC(0);
+     SelectObject(hdc, hfont);
+@@ -7978,6 +8871,7 @@ static GpStatus SOFTWARE_GdipDrawDriverString(GpGraphics *graphics, GDIPCONST UI
+         if (i+1 < length && (flags & DriverStringOptionsRealizedAdvance) == DriverStringOptionsRealizedAdvance)
+         {
+             pti[i+1].x = pti[i].x + glyphmetrics.gmCellIncX;
++            if (exact) pti[i+1].x += exact_drawn_extra(exact, text[i], -lfw.lfHeight, glyphmetrics.gmCellIncX);
+             pti[i+1].y = pti[i].y + glyphmetrics.gmCellIncY;
+         }
+     }
+@@ -8061,6 +8955,19 @@ static GpStatus SOFTWARE_GdipDrawDriverString(GpGraphics *graphics, GDIPCONST UI
          return stat;
      }
  
 +    /* Text contrast (GdipSetTextContrast, 0..12, default 4): like Windows,
 +     * strengthen partly covered pixels so small anti-aliased text keeps its
-+     * weight; with a plain linear blend it looks thin and washed out. */
++     * weight; with a plain linear blend it looks thin and washed out. The
++     * default gives the same amount of ink as Windows 11 (measured). */
 +    {
 +        BYTE contrast_lut[65];
-+        double gamma = 1.0 + 0.5 * min(graphics->textcontrast, 12);
++        double gamma = 1.0 + 0.1 * min(graphics->textcontrast, 12);
 +        for (x = 0; x <= 64; x++)
 +            contrast_lut[x] = (BYTE)floor(64.0 * (1.0 - pow(1.0 - x / 64.0, gamma)) + 0.5);
 +        for (y = 0; y < text_mask_stride * (max_y - min_y); y++)
@@ -542,7 +1543,7 @@ index 79f26cd..f57fa14 100644
      /* multiply the brush data by the mask */
      for (y=0; y<pixel_area.Height; y++)
      {
-@@ -8103,9 +8511,13 @@ static GpStatus draw_driver_string(GpGraphics *graphics, GDIPCONST UINT16 *text,
+@@ -8103,9 +9010,13 @@ static GpStatus draw_driver_string(GpGraphics *graphics, GDIPCONST UINT16 *text,
          return METAFILE_DrawDriverString((GpMetafile*)graphics->image, text, length, font,
              format, brush, positions, flags, matrix);
  
@@ -557,3 +1558,32 @@ index 79f26cd..f57fa14 100644
          stat = GDI32_GdipDrawDriverString(graphics, text, length, font, format,
                                            brush, positions, flags, matrix);
      if (stat == NotImplemented)
+diff --git a/dlls/gdiplus/graphicspath.c b/dlls/gdiplus/graphicspath.c
+index a18f373..bac1dce 100644
+--- a/dlls/gdiplus/graphicspath.c
++++ b/dlls/gdiplus/graphicspath.c
+@@ -1203,7 +1203,7 @@ GpStatus WINGDIPAPI GdipAddPathString(GpPath* path, GDIPCONST WCHAR* string, INT
+     args.scale = emSize / native_height;
+     args.ascent = textmetric.tmAscent * args.scale;
+     status = gdip_format_string(graphics, dc, string, length, font, &scaled_layout_rect,
+-                                format, TRUE, format_string_callback, &args);
++                                format, TRUE, format_string_callback, &args, NULL, 0.0, 0.0);
+ 
+     DeleteDC(dc);
+     DeleteObject(hfont);
+@@ -1543,9 +1543,13 @@ GpStatus WINGDIPAPI GdipGetPathLastPoint(GpPath* path, GpPointF* lastPoint)
+     if(!path || !lastPoint)
+         return InvalidParameter;
+ 
++    /* Windows fails for an empty path, and callers use that to tell a new
++     * figure from one that goes on. */
+     count = path->pathdata.Count;
+-    if(count > 0)
+-        *lastPoint = path->pathdata.Points[count-1];
++    if (count <= 0)
++        return InvalidParameter;
++
++    *lastPoint = path->pathdata.Points[count-1];
+ 
+     return Ok;
+ }
