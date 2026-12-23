@@ -60,7 +60,7 @@ It does **not** help with the original Helix, HX Stomp or HX Edit: those connect
 - Updates itself once a day while the app is closed, only with downloads signed by this project
 - Ends the app properly if it hangs on close, so the next start always works
 - Gives the app your disk's real ID when Wine or Proton can't, because Line 6 uses it to recognise your computer when you sign in
-- Moved the app to another Wine or Proton folder? It looks for your earlier Line 6 licenses on this computer and keeps the kind of ID that was accepted there. It only checks your own files; nothing is copied or sent
+- Keeps the ID Line 6 accepted before, also after a Wine or Proton update or when you add a disk (it remembers a fingerprint of the ID on your computer, not the ID itself). Moved the app to another Wine or Proton folder? It looks for your earlier Line 6 licenses on this computer. It only checks your own files; nothing is copied or sent
 - **Automatic problem reports, only if you say yes**: if Line 6 refuses to authorize the computer, the app crashes or a part of the bridge stops working, the maker gets a short technical report (see [Problem reports and privacy](#problem-reports-and-privacy))
 
 ## Install
