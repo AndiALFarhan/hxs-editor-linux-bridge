@@ -59,6 +59,8 @@ It does **not** help with the original Helix, HX Stomp or HX Edit: those connect
 - Checks itself after every app start and shows a notification if something needs attention (for example after an app update)
 - Updates itself once a day while the app is closed, only with downloads signed by this project
 - Ends the app properly if it hangs on close, so the next start always works
+- Gives the app your disk's real ID when Wine or Proton can't, because Line 6 uses it to recognise your computer when you sign in
+- **Automatic problem reports, only if you say yes**: if Line 6 refuses to authorize the computer, the app crashes or a part of the bridge stops working, the maker gets a short technical report (see [Problem reports and privacy](#problem-reports-and-privacy))
 
 ## Install
 
@@ -98,7 +100,7 @@ bash hxs-editor-linux-bridge.sh --uninstall
   ```
 - **After Steam updates Proton**, or if anything stops working: just run `bash hxs-editor-linux-bridge.sh` again. It repairs whatever is missing and can be run as often as you like.
 
-Other options: `--prefix DIR` (choose the Wine prefix), `--yes` (no questions), `--no-webview2`, `--text` (no dialog windows), `--report` (writes one text file to share when asking for help; your home folder, user and computer names and network addresses are replaced with placeholders).
+Other options: `--reports on` or `--reports off` (automatic problem reports), `--prefix DIR` (choose the Wine prefix), `--yes` (no questions), `--no-webview2`, `--text` (no dialog windows), `--report` (writes one text file to share when asking for help; your home folder, user and computer names and network addresses are replaced with placeholders).
 
 ## What it installs
 
@@ -113,6 +115,15 @@ Everything is installed for your user only. `--uninstall` removes all of it and 
 - Look settings (menu colours, fonts, file-dialog sidebar, drive links) in the app's prefix only
 - On GNOME: a patched copy of the app's Proton for the native window frame
 - Only when it installs the app for you: the app, a private copy of Proton (which is based on Wine; only this app uses it), umu-launcher and Valve's runtime, all in `~/.local/share/helix-stadium` (about 4 GB), and an entry in your apps menu. `--uninstall` asks separately whether to remove these too.
+
+## Problem reports and privacy
+
+Automatic reports are **off until you say yes**. The installer asks once; if the bridge updated itself, a notification asks the first time something goes wrong. Change it at any time with `--reports on` or `--reports off`.
+
+- **Sent:** what went wrong (such as "authorization failed: error -2112"), the versions of the bridge, the app, Linux, the desktop and Proton or Wine, the type of graphics card and disk, whether the disk ID is a real or a generic one, and a random report code.
+- **Never sent:** serial numbers, the disk ID itself, your name, user or computer name, Line 6 account, presets or files.
+- Reports go through Cloudflare to a private list that only the maker can read. Your IP address is used only to limit how many reports can come in; it isn't added to the report.
+- The same problem is reported at most once a week, and at most three reports are sent a day.
 
 ## Requirements
 
