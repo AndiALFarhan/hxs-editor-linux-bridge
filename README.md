@@ -38,6 +38,7 @@ It does **not** help with the original Helix, HX Stomp or HX Edit: those connect
 **Green Room**
 - The Green Room tab loads and works fully: browsing, clicks in the right place, **Load in App** and **Audition**
 - No black, gray or white flashes when switching tabs, resizing or maximizing; the first time, the Green Room logo stays until the page is complete
+- **A tuner inside the app**: Green Room > Tools > Tuner, which the app normally doesn't show. It listens to your Helix over USB by itself, never to your microphone unless you pick it, and your Helix screen stays as it is
 - **Load in App on the Green Room website** (Firefox, Chrome, ...) opens the preset straight in the app
 
 **Presets and files**
